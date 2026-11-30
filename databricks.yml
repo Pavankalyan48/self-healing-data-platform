@@ -1,0 +1,88 @@
+# Bundle: ETL job + failure-injection job, both on serverless.
+#   databricks bundle validate && databricks bundle deploy
+#   databricks bundle run etl_ecommerce                         # clean run
+#   databricks bundle run inject_failure --params scenario_id=sd_001
+#   databricks jobs run-now <etl_job_id> --json '{"job_parameters":{"raw_prefix":"scenarios/sd_001"}}'
+bundle:
+  name: self-healing-platform
+
+variables:
+  storage_account: { default: selfhealdp1 }
+  catalog:         { default: selfheal }     # ETL defaults to `main`; always pass this
+  schema:          { default: ecommerce }
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://adb-XXXXXXXXXXXXXXXX.XX.azuredatabricks.net   # <- your workspace URL
+  # prod target comes in v2 (service principal run_as, no dev prefixing)
+
+resources:
+  jobs:
+    etl_ecommerce:
+      name: etl_ecommerce
+      max_concurrent_runs: 1
+      parameters:                                 # overridden per eval scenario
+        - { name: container,  default: ecommerce-lake }
+        - { name: raw_prefix, default: raw-data }
+      tasks:
+        - task_key: etl
+          environment_key: serverless_default
+          spark_python_task:
+            python_file: ./src/pipeline/01_etl_pipeline.py
+            parameters:
+              - --storage-account
+              - ${var.storage_account}
+              - --container
+              - "{{job.parameters.container}}"
+              - --raw-prefix
+              - "{{job.parameters.raw_prefix}}"
+              - --catalog
+              - ${var.catalog}
+              - --schema
+              - ${var.schema}
+      environments:
+        - environment_key: serverless_default
+          spec:
+            environment_version: "4"
+
+    inject_failure:
+      name: inject_failure
+      parameters:
+        - { name: scenario_id, default: sd_001 }
+      tasks:
+        - task_key: inject
+          environment_key: serverless_default
+          spark_python_task:
+            python_file: ./src/failure_injection/injector.py
+            parameters:
+              - --scenarios
+              - ${workspace.file_path}/eval/scenarios.json
+              - --raw-dir
+              - /Volumes/${var.catalog}/${var.schema}/raw
+              - --out-root
+              - /Volumes/${var.catalog}/${var.schema}/scenarios
+              - --only
+              - "{{job.parameters.scenario_id}}"
+      environments:
+        - environment_key: serverless_default
+          spec:
+            environment_version: "4"
+
+      # ---- FALLBACK if serverless is unavailable: replace environment_key with
+      # ---- `job_cluster_key: single_node` on each task and add:
+      # job_clusters:
+      #   - job_cluster_key: single_node
+      #     new_cluster:
+      #       spark_version: 16.4.x-scala2.13
+      #       node_type_id: Standard_D4ds_v5       # 4 vCPU = your entire quota; one at a time
+      #       num_workers: 0
+      #       data_security_mode: SINGLE_USER      # needed for Unity Catalog
+      #       spark_conf:
+      #         spark.databricks.cluster.profile: singleNode
+      #         spark.master: "local[*]"
+      #       custom_tags:
+      #         ResourceClass: SingleNode
+      # (Job clusters terminate after the run. For an interactive cluster set auto-terminate = 10 min.)
