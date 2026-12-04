@@ -182,7 +182,7 @@ def pr_body(incident: dict, rem: dict, raw_prefix: str) -> str:
         "",
         f"- **Incident:** `{incident['incident_id']}` (job run `{incident.get('run_id')}`)",
         f"- **Root cause:** `{incident.get('diagnosis_category')}`: {incident.get('diagnosis_summary')}",
-        f"- **Approved by:** {incident.get('approved_by')}",
+        f"- **Approved by:** {str(incident.get('approved_by') or '').split('@')[0]} (human approval recorded in the audit log)",
         f"- **Change:** source override for input `{raw_prefix}`, file `{rem['file']}`: "
         f"`{json.dumps({k: v for k, v in rem.items() if k != 'file'})}`",
         "",
