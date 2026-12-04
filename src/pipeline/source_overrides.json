@@ -1,5 +1,13 @@
 {
   "version": 1,
   "note": "Reviewed per-feed source fixes. Changed only through pull requests (opened by the agent after a human approves, merged by a human).",
-  "overrides": {}
+  "overrides": {
+    "scenarios/run_d7d1efb530": {
+      "orders": {
+        "column_aliases": {
+          "cust_id": "customer_id"
+        }
+      }
+    }
+  }
 }
