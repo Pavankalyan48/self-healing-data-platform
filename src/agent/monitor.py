@@ -28,6 +28,15 @@ def _params(run: dict) -> dict:
     return out
 
 
+def latest_attempts(tasks: list) -> list:
+    """The Jobs API can list a task more than once (attempts/repairs). Keep the last per task_key."""
+    by_key = {}
+    for t in tasks or []:
+        key = t["task_key"] if isinstance(t, dict) else t.task_key
+        by_key[key] = t
+    return list(by_key.values())
+
+
 def run_result(run: dict) -> str | None:
     """FAILED / SUCCESS / ... from either the legacy `state` or the newer `status` block."""
     st = (run.get("state") or {}).get("result_state")
@@ -155,7 +164,8 @@ def main(argv=None):
             "result_summary": f"{diag.category} | {diag.fix_type} | {diag.summary}"[:300]}))
         append_rows(f"{a.ops}.audit_log", audit)
         handled += 1
-        print(json.dumps({"run_id": run.run_id, "task": task_key, "status": inc["status"],
+        print(json.dumps({"incident_id": inc["incident_id"], "run_id": run.run_id,
+                          "task": task_key, "status": inc["status"],
                           "category": diag.category, "fix_type": diag.fix_type,
                           "proposed_fix": diag.proposed_fix}))
 
@@ -166,7 +176,7 @@ def main(argv=None):
     if a.run_id:
         # On-failure mode: called as a task inside the failed run itself.
         run = w.jobs.get_run(a.run_id)
-        failed = [t for t in run.tasks
+        failed = [t for t in latest_attempts(run.tasks)
                   if t.task_key != a.self_task and run_result(t.as_dict()) == "FAILED"]
         print(f"run {a.run_id}: failed task(s) {[t.task_key for t in failed]}")
         if a.run_id not in seen:
@@ -185,7 +195,7 @@ def main(argv=None):
                 if state != "FAILED" or r.run_id in seen:
                     continue
                 run = w.jobs.get_run(r.run_id)
-                for t in run.tasks:
+                for t in latest_attempts(run.tasks):
                     if t.task_key != a.self_task and run_result(t.as_dict()) == "FAILED":
                         handle(run, t, defaults)
     print(f"monitor done: {handled} new failed run(s) diagnosed")

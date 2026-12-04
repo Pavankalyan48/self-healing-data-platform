@@ -1,4 +1,4 @@
-from agent.monitor import context_from_run, run_result, split_error
+from agent.monitor import context_from_run, latest_attempts, run_result, split_error
 
 RUN = {
     "job_id": 248310699578106, "run_id": 5525001, "run_name": "[dev pxk69640] etl_ecommerce",
@@ -40,3 +40,10 @@ def test_run_result_legacy_and_new_status():
                                                           "type": "CLIENT_ERROR"}}}) == "FAILED"
     assert run_result({"status": {"termination_details": {"code": "SUCCESS"}}}) == "SUCCESS"
     assert run_result({"status": {"termination_details": {"code": "USER_CANCELED"}}}) == "CANCELED"
+
+
+def test_duplicate_task_entries_collapse_to_latest_attempt():
+    tasks = [{"task_key": "etl", "run_id": 1}, {"task_key": "etl", "run_id": 2},
+             {"task_key": "diagnose_on_failure", "run_id": 3}]
+    out = latest_attempts(tasks)
+    assert [t["run_id"] for t in out] == [2, 3]
