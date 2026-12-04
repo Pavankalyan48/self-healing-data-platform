@@ -84,9 +84,8 @@ def bar(name, dataset, xf, yf, title, pos, color=None, x_title=None, y_title=Non
 
 def table(name, dataset, cols, title, pos):
     return {"widget": {"name": name, "queries": q(dataset, cols), "spec": {
-        "version": 1, "widgetType": "table",
-        "encodings": {"columns": [{"fieldName": c, "displayName": c, "title": c,
-                                   "type": "string", "displayAs": "string"} for c in cols]},
+        "version": 2, "widgetType": "table",
+        "encodings": {"columns": [{"fieldName": c, "displayName": c} for c in cols]},
         "frame": {"showTitle": True, "title": title}}}, "position": pos}
 
 

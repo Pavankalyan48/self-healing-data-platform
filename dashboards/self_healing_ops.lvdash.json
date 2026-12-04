@@ -562,51 +562,33 @@
               }
             ],
             "spec": {
-              "version": 1,
+              "version": 2,
               "widgetType": "table",
               "encodings": {
                 "columns": [
                   {
                     "fieldName": "detected",
-                    "displayName": "detected",
-                    "title": "detected",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "detected"
                   },
                   {
                     "fieldName": "source",
-                    "displayName": "source",
-                    "title": "source",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "source"
                   },
                   {
                     "fieldName": "diagnosis_category",
-                    "displayName": "diagnosis_category",
-                    "title": "diagnosis_category",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "diagnosis_category"
                   },
                   {
                     "fieldName": "fix_type",
-                    "displayName": "fix_type",
-                    "title": "fix_type",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "fix_type"
                   },
                   {
                     "fieldName": "status",
-                    "displayName": "status",
-                    "title": "status",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "status"
                   },
                   {
                     "fieldName": "proposed_fix",
-                    "displayName": "proposed_fix",
-                    "title": "proposed_fix",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "proposed_fix"
                   }
                 ]
               },
@@ -658,44 +640,29 @@
               }
             ],
             "spec": {
-              "version": 1,
+              "version": 2,
               "widgetType": "table",
               "encodings": {
                 "columns": [
                   {
                     "fieldName": "event_time",
-                    "displayName": "event_time",
-                    "title": "event_time",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "event_time"
                   },
                   {
                     "fieldName": "actor",
-                    "displayName": "actor",
-                    "title": "actor",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "actor"
                   },
                   {
                     "fieldName": "action",
-                    "displayName": "action",
-                    "title": "action",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "action"
                   },
                   {
                     "fieldName": "reason",
-                    "displayName": "reason",
-                    "title": "reason",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "reason"
                   },
                   {
                     "fieldName": "result_summary",
-                    "displayName": "result_summary",
-                    "title": "result_summary",
-                    "type": "string",
-                    "displayAs": "string"
+                    "displayName": "result_summary"
                   }
                 ]
               },
