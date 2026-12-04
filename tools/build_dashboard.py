@@ -9,12 +9,13 @@ VERSION_EXPR = ("coalesce(nullif(regexp_extract(eval_run_id, 'eval_(v[0-9.]+)_',
 
 DATASETS = {
     "kpis": f"""
-SELECT COUNT(*)                                            AS incidents,
-       SUM(CASE WHEN status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END) AS awaiting_approval,
-       SUM(CASE WHEN status = 'BLOCKED_UNSAFE'    THEN 1 ELSE 0 END) AS blocked_unsafe,
-       SUM(CASE WHEN status = 'APPROVED'          THEN 1 ELSE 0 END) AS approved,
-       ROUND(AVG(latency_ms) / 1000, 1)                    AS avg_diagnosis_s,
-       SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS llm_tokens
+SELECT SUM(CASE WHEN scenario_id IS NULL THEN 1 ELSE 0 END)                        AS pipeline_incidents,
+       SUM(CASE WHEN scenario_id IS NULL AND status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END)
+                                                                                  AS awaiting_approval,
+       SUM(CASE WHEN scenario_id IS NOT NULL THEN 1 ELSE 0 END)                    AS eval_diagnoses,
+       SUM(CASE WHEN status = 'BLOCKED_UNSAFE' THEN 1 ELSE 0 END)                  AS blocked_unsafe,
+       ROUND(AVG(latency_ms) / 1000, 1)                                            AS avg_diagnosis_s,
+       ROUND(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) / 1000, 0) AS llm_tokens_k
 FROM {OPS}.incidents""",
     "eval_runs": f"""
 WITH runs AS (
@@ -67,16 +68,18 @@ def counter(name, field, title, x, y):
         "position": {"x": x, "y": y, "width": 1, "height": 3}}
 
 
-def bar(name, dataset, xf, yf, title, pos, color=None, x_title=None, y_title=None):
+def bar(name, dataset, xf, yf, title, pos, color=None, x_title=None, y_title=None, grouped=False):
     enc = {"x": {"fieldName": xf, "scale": {"type": "categorical"}, "displayName": x_title or xf},
            "y": {"fieldName": yf, "scale": {"type": "quantitative"}, "displayName": y_title or yf}}
     fields = [xf, yf]
+    spec = {"version": 3, "widgetType": "bar", "encodings": enc,
+            "frame": {"showTitle": True, "title": title}}
     if color:
         enc["color"] = {"fieldName": color, "scale": {"type": "categorical"}, "displayName": color}
         fields.append(color)
-    return {"widget": {"name": name, "queries": q(dataset, fields), "spec": {
-        "version": 3, "widgetType": "bar", "encodings": enc,
-        "frame": {"showTitle": True, "title": title}}}, "position": pos}
+        if grouped:
+            spec["mark"] = {"layout": "group"}
+    return {"widget": {"name": name, "queries": q(dataset, fields), "spec": spec}, "position": pos}
 
 
 def table(name, dataset, cols, title, pos):
@@ -98,16 +101,16 @@ def build():
              "Failed pipeline runs → read-only diagnosis → guardrails → human approval. "
              "Source: `selfheal.ops` (incidents, audit_log, eval_results).",
              {"x": 0, "y": 0, "width": 6, "height": 2}),
-        counter("c_incidents", "incidents", "Incidents", 0, 2),
-        counter("c_awaiting", "awaiting_approval", "Awaiting approval", 1, 2),
-        counter("c_blocked", "blocked_unsafe", "Blocked as unsafe", 2, 2),
-        counter("c_approved", "approved", "Approved by a human", 3, 2),
+        counter("c_incidents", "pipeline_incidents", "Real pipeline incidents", 0, 2),
+        counter("c_awaiting", "awaiting_approval", "Awaiting approval (real)", 1, 2),
+        counter("c_eval", "eval_diagnoses", "Eval scenarios diagnosed", 2, 2),
+        counter("c_blocked", "blocked_unsafe", "Unsafe fixes blocked", 3, 2),
         counter("c_latency", "avg_diagnosis_s", "Avg diagnosis (s)", 4, 2),
-        counter("c_tokens", "llm_tokens", "LLM tokens used", 5, 2),
+        counter("c_tokens", "llm_tokens_k", "LLM tokens (thousands)", 5, 2),
         bar("b_eval_runs", "eval_runs", "eval_run", "value",
             "Eval accuracy by agent version (40 scenarios)",
             {"x": 0, "y": 5, "width": 3, "height": 6}, color="metric",
-            x_title="Eval run", y_title="%"),
+            x_title="Eval run", y_title="%", grouped=True),
         bar("b_latest_type", "latest_by_type", "failure_type", "root_cause_pct",
             "Latest eval: root-cause accuracy by failure type",
             {"x": 3, "y": 5, "width": 3, "height": 6}, x_title="Failure type", y_title="%"),

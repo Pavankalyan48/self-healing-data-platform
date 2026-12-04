@@ -4,12 +4,13 @@
       "name": "kpis",
       "displayName": "kpis",
       "queryLines": [
-        "SELECT COUNT(*)                                            AS incidents,\n",
-        "       SUM(CASE WHEN status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END) AS awaiting_approval,\n",
-        "       SUM(CASE WHEN status = 'BLOCKED_UNSAFE'    THEN 1 ELSE 0 END) AS blocked_unsafe,\n",
-        "       SUM(CASE WHEN status = 'APPROVED'          THEN 1 ELSE 0 END) AS approved,\n",
-        "       ROUND(AVG(latency_ms) / 1000, 1)                    AS avg_diagnosis_s,\n",
-        "       SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS llm_tokens\n",
+        "SELECT SUM(CASE WHEN scenario_id IS NULL THEN 1 ELSE 0 END)                        AS pipeline_incidents,\n",
+        "       SUM(CASE WHEN scenario_id IS NULL AND status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END)\n",
+        "                                                                                  AS awaiting_approval,\n",
+        "       SUM(CASE WHEN scenario_id IS NOT NULL THEN 1 ELSE 0 END)                    AS eval_diagnoses,\n",
+        "       SUM(CASE WHEN status = 'BLOCKED_UNSAFE' THEN 1 ELSE 0 END)                  AS blocked_unsafe,\n",
+        "       ROUND(AVG(latency_ms) / 1000, 1)                                            AS avg_diagnosis_s,\n",
+        "       ROUND(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) / 1000, 0) AS llm_tokens_k\n",
         "FROM selfheal.ops.incidents\n"
       ]
     },
@@ -106,8 +107,8 @@
                   "disaggregated": true,
                   "fields": [
                     {
-                      "name": "incidents",
-                      "expression": "`incidents`"
+                      "name": "pipeline_incidents",
+                      "expression": "`pipeline_incidents`"
                     }
                   ]
                 }
@@ -118,13 +119,13 @@
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "incidents",
-                  "displayName": "Incidents"
+                  "fieldName": "pipeline_incidents",
+                  "displayName": "Real pipeline incidents"
                 }
               },
               "frame": {
                 "showTitle": true,
-                "title": "Incidents"
+                "title": "Real pipeline incidents"
               }
             }
           },
@@ -159,17 +160,57 @@
               "encodings": {
                 "value": {
                   "fieldName": "awaiting_approval",
-                  "displayName": "Awaiting approval"
+                  "displayName": "Awaiting approval (real)"
                 }
               },
               "frame": {
                 "showTitle": true,
-                "title": "Awaiting approval"
+                "title": "Awaiting approval (real)"
               }
             }
           },
           "position": {
             "x": 1,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_eval",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "eval_diagnoses",
+                      "expression": "`eval_diagnoses`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "eval_diagnoses",
+                  "displayName": "Eval scenarios diagnosed"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Eval scenarios diagnosed"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
             "y": 2,
             "width": 1,
             "height": 3
@@ -199,52 +240,12 @@
               "encodings": {
                 "value": {
                   "fieldName": "blocked_unsafe",
-                  "displayName": "Blocked as unsafe"
+                  "displayName": "Unsafe fixes blocked"
                 }
               },
               "frame": {
                 "showTitle": true,
-                "title": "Blocked as unsafe"
-              }
-            }
-          },
-          "position": {
-            "x": 2,
-            "y": 2,
-            "width": 1,
-            "height": 3
-          }
-        },
-        {
-          "widget": {
-            "name": "c_approved",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "kpis",
-                  "disaggregated": true,
-                  "fields": [
-                    {
-                      "name": "approved",
-                      "expression": "`approved`"
-                    }
-                  ]
-                }
-              }
-            ],
-            "spec": {
-              "version": 2,
-              "widgetType": "counter",
-              "encodings": {
-                "value": {
-                  "fieldName": "approved",
-                  "displayName": "Approved by a human"
-                }
-              },
-              "frame": {
-                "showTitle": true,
-                "title": "Approved by a human"
+                "title": "Unsafe fixes blocked"
               }
             }
           },
@@ -306,8 +307,8 @@
                   "disaggregated": true,
                   "fields": [
                     {
-                      "name": "llm_tokens",
-                      "expression": "`llm_tokens`"
+                      "name": "llm_tokens_k",
+                      "expression": "`llm_tokens_k`"
                     }
                   ]
                 }
@@ -318,13 +319,13 @@
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "llm_tokens",
-                  "displayName": "LLM tokens used"
+                  "fieldName": "llm_tokens_k",
+                  "displayName": "LLM tokens (thousands)"
                 }
               },
               "frame": {
                 "showTitle": true,
-                "title": "LLM tokens used"
+                "title": "LLM tokens (thousands)"
               }
             }
           },
@@ -390,6 +391,9 @@
               "frame": {
                 "showTitle": true,
                 "title": "Eval accuracy by agent version (40 scenarios)"
+              },
+              "mark": {
+                "layout": "group"
               }
             }
           },
