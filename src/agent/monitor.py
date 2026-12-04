@@ -123,9 +123,7 @@ def main(argv=None):
                 "tool_args": ev.get("tool_args"), "allowed": bool(ev.get("allowed", True)),
                 "reason": ev.get("reason"), "result_summary": ev.get("result_summary")}
 
-    contract = {"files": etl.FILES, "required_columns": etl.REQUIRED_COLUMNS, "max_drop_pct": 20.0,
-                "quality_gate": "run fails if cleaning drops more than max_drop_pct of any source's "
-                                "rows; rows are dropped when keys are blank or typed values fail to cast"}
+    contract = etl.pipeline_contract(20.0)
     lake_prefix = f"abfss://ecommerce-lake@{a.storage_account}.dfs.core.windows.net/"
     seen = {r.run_id for r in spark.table(f"{a.ops}.incidents").select("run_id")
             .where("run_id IS NOT NULL").collect()}

@@ -94,59 +94,121 @@ def tcast(col: str, typ: str):
     return F.expr(f"try_cast(nullif(`{col}`, '') AS {typ})")
 
 
-def clean_orders(df):
-    df = trim_all(df).select(
+# Reject rules run on the trimmed RAW strings: a row is dropped if ANY rule matches. The same
+# rules produce the per-reason counts in the quality-gate error, so failures say WHICH column
+# broke and HOW (blank vs. not castable), which is what an on-call engineer (or the agent) needs.
+def _blank(c):
+    return f"(`{c}` IS NULL OR `{c}` = '')"
+
+
+def _not_castable(c, typ):
+    return f"(NOT {_blank(c)} AND try_cast(`{c}` AS {typ}) IS NULL)"
+
+
+REJECT_RULES = {
+    "orders": {
+        "order_id is blank": _blank("order_id"),
+        "order_purchase_timestamp is blank": _blank("order_purchase_timestamp"),
+        "order_purchase_timestamp is not a valid TIMESTAMP":
+            _not_castable("order_purchase_timestamp", "TIMESTAMP"),
+    },
+    "order_items": {
+        "order_id is blank": _blank("order_id"),
+        "order_item_id is blank": _blank("order_item_id"),
+        "order_item_id is not a valid INT": _not_castable("order_item_id", "INT"),
+        "product_id is blank": _blank("product_id"),
+        "price is blank": _blank("price"),
+        "price is not a valid DECIMAL(10,2)": _not_castable("price", "DECIMAL(10,2)"),
+        "price is negative": "(try_cast(`price` AS DECIMAL(10,2)) < 0)",
+    },
+    "products": {"product_id is blank": _blank("product_id")},
+    "translation": {
+        "product_category_name is null": "(`product_category_name` IS NULL)",
+        "product_category_name_english is null": "(`product_category_name_english` IS NULL)",
+    },
+}
+DEDUPE_KEYS = {"orders": ["order_id"], "order_items": ["order_id", "order_item_id"],
+               "products": ["product_id"], "translation": ["product_category_name"]}
+
+
+def type_orders(df):
+    return df.select(
         F.col("order_id"), F.col("customer_id"), F.lower("order_status").alias("order_status"),
         tcast("order_purchase_timestamp", "TIMESTAMP").alias("order_purchase_ts"),
         tcast("order_approved_at", "TIMESTAMP").alias("order_approved_ts"),
         tcast("order_delivered_customer_date", "TIMESTAMP").alias("order_delivered_ts"),
         tcast("order_estimated_delivery_date", "TIMESTAMP").alias("order_estimated_delivery_ts"))
-    df = df.filter(F.col("order_id").isNotNull() & (F.col("order_id") != "")
-                   & F.col("order_purchase_ts").isNotNull())
-    return df.dropDuplicates(["order_id"])
 
 
-def clean_order_items(df):
-    df = trim_all(df).select(
+def type_order_items(df):
+    return df.select(
         F.col("order_id"), tcast("order_item_id", "INT").alias("order_item_id"),
         F.col("product_id"), F.col("seller_id"),
         tcast("shipping_limit_date", "TIMESTAMP").alias("shipping_limit_ts"),
         tcast("price", "DECIMAL(10,2)").alias("price"),
         tcast("freight_value", "DECIMAL(10,2)").alias("freight_value"))
-    df = df.filter(F.col("order_id").isNotNull() & (F.col("order_id") != "")
-                   & F.col("order_item_id").isNotNull()
-                   & F.col("product_id").isNotNull()
-                   & F.col("price").isNotNull() & (F.col("price") >= 0))
-    return df.dropDuplicates(["order_id", "order_item_id"])
 
 
-def clean_products(df):
-    df = trim_all(df).select(
+def type_products(df):
+    return df.select(
         F.col("product_id"), F.col("product_category_name"),
         tcast("product_photos_qty", "INT").alias("photos_qty"),
         tcast("product_weight_g", "INT").alias("weight_g"),
         tcast("product_length_cm", "INT").alias("length_cm"),
         tcast("product_height_cm", "INT").alias("height_cm"),
         tcast("product_width_cm", "INT").alias("width_cm"))
-    df = df.filter(F.col("product_id").isNotNull() & (F.col("product_id") != ""))
-    return df.dropDuplicates(["product_id"])
 
 
-def clean_translation(df):
-    df = trim_all(df).filter(F.col("product_category_name").isNotNull()
-                             & F.col("product_category_name_english").isNotNull())
-    return df.dropDuplicates(["product_category_name"])
+def type_translation(df):
+    return df.select("product_category_name", "product_category_name_english")
 
 
-CLEANERS = {"orders": clean_orders, "order_items": clean_order_items,
-            "products": clean_products, "translation": clean_translation}
+TYPERS = {"orders": type_orders, "order_items": type_order_items,
+          "products": type_products, "translation": type_translation}
+
+
+def clean(key: str, raw: DataFrame):
+    """Returns (clean_df, n_raw, n_clean, reasons{rule: rows_matched})."""
+    t = trim_all(raw)
+    rules = REJECT_RULES[key]
+    any_reject = " OR ".join(rules.values())
+    row = t.agg(F.count(F.lit(1)).alias("_n"),
+                *[F.sum(F.when(F.expr(r), 1).otherwise(0)).alias(f"_r{i}")
+                  for i, r in enumerate(rules.values())]).first()
+    reasons = {name: int(row[f"_r{i}"] or 0) for i, name in enumerate(rules)}
+    kept = t.filter(f"NOT ({any_reject})")
+    out = TYPERS[key](kept).dropDuplicates(DEDUPE_KEYS[key])
+    n_raw, n_kept, n_clean = int(row["_n"]), kept.count(), out.count()
+    if n_kept > n_clean:
+        reasons["duplicate key"] = n_kept - n_clean
+    return out, n_raw, n_clean, {k: v for k, v in reasons.items() if v}
+
+
+def pipeline_contract(max_drop_pct: float = 20.0) -> dict:
+    """What the pipeline expects. Exposed read-only to the agent."""
+    return {
+        "input_files": FILES,
+        "csv_format": {"delimiter": ",", "header": True, "quote": '"'},
+        "required_columns": REQUIRED_COLUMNS,
+        "reject_rules": {k: list(v) for k, v in REJECT_RULES.items()},
+        "type_casts": {"orders": {"order_purchase_timestamp": "TIMESTAMP"},
+                       "order_items": {"order_item_id": "INT", "price": "DECIMAL(10,2)",
+                                       "freight_value": "DECIMAL(10,2)"},
+                       "products": {"product_weight_g": "INT", "product_photos_qty": "INT"},
+                       "note": "ID columns (order_id, product_id, customer_id, seller_id) are "
+                               "read as strings and are never cast"},
+        "quality_gate": f"run fails if more than {max_drop_pct}% of any file's rows match a "
+                        "reject rule; the error lists the matching rules and row counts",
+    }
 
 
 def quality_gate(stats: dict, max_drop_pct: float) -> None:
-    failed = {k: v for k, v in stats.items() if v["drop_pct"] > max_drop_pct}
+    failed = {k: v for k, v in stats.items() if v.get("drop_pct", 0) > max_drop_pct}
     if failed:
-        detail = "; ".join(f"{k}: dropped {v['dropped']}/{v['raw']} rows ({v['drop_pct']}%)"
-                           for k, v in failed.items())
+        detail = "; ".join(
+            f"{k}: dropped {v['dropped']}/{v['raw']} rows ({v['drop_pct']}%) "
+            f"[reasons: {', '.join(f'{r}: {n}' for r, n in v['reasons'].items()) or 'unknown'}]"
+            for k, v in failed.items())
         raise QualityGateError(
             f"Quality gate failed (max_drop_pct={max_drop_pct}): {detail}. "
             f"No tables were written.")
@@ -154,21 +216,21 @@ def quality_gate(stats: dict, max_drop_pct: float) -> None:
 
 def build(spark: SparkSession, base: str, max_drop_pct: float):
     raw = {k: read_source(spark, base, k) for k in FILES}
-    clean, stats = {}, {}
+    cleaned, stats = {}, {}
     for k, df in raw.items():
-        c = CLEANERS[k](df)  # no .cache(): not supported on serverless
-        n_raw, n_clean = df.count(), c.count()
+        c, n_raw, n_clean, reasons = clean(k, df)  # no .cache(): not supported on serverless
         dropped = n_raw - n_clean
         stats[k] = {"raw": n_raw, "clean": n_clean, "dropped": dropped,
-                    "drop_pct": round(100.0 * dropped / n_raw, 2) if n_raw else 100.0}
-        clean[k] = c
+                    "drop_pct": round(100.0 * dropped / n_raw, 2) if n_raw else 100.0,
+                    "reasons": reasons}
+        cleaned[k] = c
     quality_gate(stats, max_drop_pct)
 
-    products = (clean["products"].join(clean["translation"], "product_category_name", "left")
+    products = (cleaned["products"].join(cleaned["translation"], "product_category_name", "left")
                 .withColumnRenamed("product_category_name_english", "category_name_english")
                 .withColumnRenamed("product_category_name", "category_name")
                 .withColumn("_ingested_at", F.current_timestamp()))
-    orders = (clean["order_items"].join(clean["orders"], "order_id", "inner")
+    orders = (cleaned["order_items"].join(cleaned["orders"], "order_id", "inner")
               .withColumn("_ingested_at", F.current_timestamp()))
     stats["orders_table"] = {"rows": orders.count()}
     stats["products_table"] = {"rows": products.count()}

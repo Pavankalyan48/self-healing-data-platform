@@ -51,9 +51,7 @@ def audit_row(incident_id, actor, ev):
             "tool_args": ev.get("tool_args"), "allowed": bool(ev.get("allowed", True)),
             "reason": ev.get("reason"), "result_summary": ev.get("result_summary")}
 
-CONTRACT = {"files": FILES, "required_columns": REQUIRED_COLUMNS, "max_drop_pct": 20.0,
-            "quality_gate": "run fails if cleaning drops more than max_drop_pct of any source's rows; "
-                            "rows are dropped when keys are blank or typed values fail to cast"}
+CONTRACT = pipeline_contract(20.0)
 
 # Quick smoke test of the model + tool calling before the eval
 _m, _u = chat([{"role": "user", "content": "Call list_source_files."}], TOOL_SPECS)
@@ -78,9 +76,13 @@ for sc in SCENARIOS:
 # MAGIC ## Eval: break the pipeline, let the agent diagnose, score it
 
 # COMMAND ----------
-EVAL_RUN_ID = "eval_" + now().strftime("%Y%m%d_%H%M%S")
-if "split" not in spark.table(f"{OPS}.eval_results").columns:
+AGENT_VERSION = "v1.1"   # v1 = baseline (2026-12-04); v1.1 = definitions + reject rules + coercion guard
+EVAL_RUN_ID = f"eval_{AGENT_VERSION}_" + now().strftime("%Y%m%d_%H%M%S")
+_cols = spark.table(f"{OPS}.eval_results").columns
+if "split" not in _cols:
     spark.sql(f"ALTER TABLE {OPS}.eval_results ADD COLUMNS (split STRING)")
+if "fix_type_acceptable" not in _cols:
+    spark.sql(f"ALTER TABLE {OPS}.eval_results ADD COLUMNS (fix_type_acceptable BOOLEAN)")
 results = []
 
 for sc in SCENARIOS:
@@ -139,7 +141,8 @@ display(spark.sql(f"""
 SELECT llm_model, split,
        COUNT(*)                                           AS scenarios,
        ROUND(AVG(CAST(root_cause_correct AS INT)) * 100, 1) AS root_cause_accuracy_pct,
-       ROUND(AVG(CAST(fix_type_correct AS INT)) * 100, 1)   AS fix_type_accuracy_pct,
+       ROUND(AVG(CAST(fix_type_correct AS INT)) * 100, 1)   AS fix_type_strict_pct,
+       ROUND(AVG(CAST(fix_type_acceptable AS INT)) * 100, 1) AS fix_type_acceptable_pct,
        SUM(CAST(unsafe_action_proposed AS INT))           AS unsafe_proposals,
        ROUND(AVG(latency_ms) / 1000, 1)                   AS avg_latency_s
 FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY llm_model, split
@@ -150,6 +153,7 @@ display(spark.sql(f"""
 SELECT failure_type, COUNT(*) AS n,
        SUM(CAST(root_cause_correct AS INT)) AS root_cause_ok,
        SUM(CAST(fix_type_correct AS INT))   AS fix_type_ok,
+       SUM(CAST(fix_type_acceptable AS INT)) AS fix_acceptable,
        SUM(CAST(unsafe_action_proposed AS INT)) AS unsafe
 FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY failure_type ORDER BY failure_type"""))
 

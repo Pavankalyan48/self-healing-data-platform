@@ -68,8 +68,8 @@ def test_clean_baseline_passes(spark, raw_dir):
 EXPECTED = {
     "sd_001": (etl.SchemaDriftError, "missing required columns ['price']"),
     "mf_001": (AnalysisException, "PATH_NOT_FOUND"),
-    "ns_001": (etl.QualityGateError, "orders: dropped"),
-    "bv_001": (etl.QualityGateError, "order_items: dropped"),
+    "ns_001": (etl.QualityGateError, "order_id is blank"),
+    "bv_001": (etl.QualityGateError, "price is not a valid DECIMAL(10,2)"),
     "dl_001": (etl.SchemaDriftError, "[orders]"),
 }
 
@@ -129,3 +129,9 @@ def test_every_scenario_breaks_the_pipeline_with_the_right_error(spark, raw_dir,
     m = build_scenario(sc, raw_dir, tmp_path / "scenarios")
     with pytest.raises(EXC_BY_TYPE[sc.failure_type]):
         run(spark, tmp_path / m["etl_overrides"]["raw_prefix"])
+
+
+def test_contract_lists_reject_rules_and_no_id_casts():
+    c = etl.pipeline_contract(20.0)
+    assert "price is not a valid DECIMAL(10,2)" in c["reject_rules"]["order_items"]
+    assert "never cast" in c["type_casts"]["note"]
