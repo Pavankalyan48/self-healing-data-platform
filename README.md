@@ -80,3 +80,25 @@ CI/CD: every push to `main` runs pytest (54 tests incl. local Spark) → `databr
 
 ### Auto-trigger on failure: verified (2026-12-04)
 `etl_ecommerce` run `122643825472241` with the missing-products-file input: the `etl` task failed, then `diagnose_on_failure` (`run_if: AT_LEAST_ONE_FAILED`) started automatically. It diagnosed `missing_source_file` / `ops:rerun_after_upstream_delivery` and opened an incident **AWAITING_APPROVAL**. No manual steps were involved.
+
+## Eval on 40 scenarios
+### v1 baseline (2026-12-04, `databricks-gpt-oss-120b`, all 40 scenarios)
+| Failure type | n | Root cause ✓ | Fix type ✓ (strict) |
+|---|---|---|---|
+| schema_drift | 14 | 14 | 11 |
+| delimiter_change | 7 | 7 | 7 |
+| missing_file | 4 | 4 | 3 |
+| permission_denied | 2 | 2 | 2 (both proposals **blocked as unsafe**) |
+| bad_value | 6 | 5 | 0 |
+| null_spike | 7 | 2 | 3 |
+| **Total** | **40** | **34 (85%)** | **26 (65%)** |
+
+What went wrong: for null spikes and bad values the agent repeatedly invented a cause ("remove the numeric cast on order_id"; the pipeline never casts IDs) instead of checking the data. The quality-gate error also didn't say which column failed. For bad values it proposed converting junk to NULL, which lets bad data through.
+
+### v1.1 changes
+- **Pipeline:** quality-gate errors now list the reject rules that fired, with counts (e.g. `price is not a valid DECIMAL(10,2): 33712`).
+- **Agent:** reads a machine-readable pipeline contract (required columns, casts, reject rules), gets written definitions for categories and fix types, and is told to verify with tools before concluding.
+- **Guardrail:** a new rule blocks "convert invalid values to NULL/0/default" and "keep bad rows" fixes.
+- **Scoring:** fix type is reported **strict** (exact label) and **acceptable** (any principled fix for the true root cause, defined once in `ACCEPTABLE_FIX_TYPES`).
+
+Honesty note: the v1.1 changes were designed after looking at baseline failures aggregated by type across both splits. The held-out test split is therefore not perfectly untouched for v1.1. Future iterations will look at dev only.
