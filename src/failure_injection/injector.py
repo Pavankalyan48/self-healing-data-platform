@@ -54,6 +54,7 @@ class Scenario:
     expected_root_cause: str = ""          # category label the agent must produce
     expected_fix_type: str = ""            # what an acceptable fix looks like
     notes: str = ""
+    split: str = "dev"                     # dev = may tune on it; test = held out
 
     def validate(self) -> None:
         if self.failure_type not in FAILURE_TYPES:

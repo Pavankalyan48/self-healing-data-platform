@@ -43,10 +43,29 @@ resources:
               - ${var.catalog}
               - --schema
               - ${var.schema}
+        # Runs ONLY when the ETL task fails: the agent diagnoses this very run within seconds.
+        - task_key: diagnose_on_failure
+          depends_on:
+            - task_key: etl
+          run_if: AT_LEAST_ONE_FAILED
+          environment_key: agent_env
+          spark_python_task:
+            python_file: ./src/agent/monitor.py
+            parameters:
+              - --src-root
+              - ${workspace.file_path}/src
+              - --run-id
+              - "{{job.run_id}}"
       environments:
         - environment_key: serverless_default
           spec:
             environment_version: "4"
+        - environment_key: agent_env
+          spec:
+            environment_version: "4"
+            dependencies:
+              - openai>=1.40
+              - databricks-sdk>=0.40
 
     inject_failure:
       name: inject_failure

@@ -56,7 +56,8 @@ def split_error(error: str, trace: str) -> tuple[str, str]:
     return "UnknownError", text or (trace or "")[-1500:]
 
 
-def context_from_run(run: dict, output: dict, storage_account: str, defaults: dict):
+def context_from_run(run: dict, output: dict, storage_account: str, defaults: dict,
+                     task: dict | None = None):
     """Build a RunContext from Jobs API dicts (get_run().as_dict(), get_run_output().as_dict())."""
     from agent.agent import RunContext  # imported here so tests control sys.path
 
@@ -66,7 +67,7 @@ def context_from_run(run: dict, output: dict, storage_account: str, defaults: di
     base = f"abfss://{container}@{storage_account}.dfs.core.windows.net/{raw_prefix}"
     err_class, err_msg = split_error(output.get("error", ""), output.get("error_trace", ""))
     err_msg = err_msg.split("JVM stacktrace")[0].strip()
-    task = (run.get("tasks") or [{}])[0]
+    task = task or (run.get("tasks") or [{}])[0]
     return RunContext(pipeline=run.get("run_name") or "etl_ecommerce", input_base=base,
                       error_class=err_class, error_message=err_msg[:4000],
                       run_args={"container": container, "raw_prefix": raw_prefix},
@@ -83,6 +84,8 @@ def main(argv=None):
     p.add_argument("--storage-account", default="selfhealdp1")
     p.add_argument("--ops", default="selfheal.ops")
     p.add_argument("--lookback", type=int, default=25)
+    p.add_argument("--run-id", type=int, help="diagnose this run only (on-failure task mode)")
+    p.add_argument("--self-task", default="diagnose_on_failure")
     a, _ = p.parse_known_args(argv)
 
     sys.path.insert(0, a.src_root)
@@ -127,43 +130,64 @@ def main(argv=None):
     seen = {r.run_id for r in spark.table(f"{a.ops}.incidents").select("run_id")
             .where("run_id IS NOT NULL").collect()}
 
-    jobs = [j for j in w.jobs.list(expand_tasks=False)
-            if j.settings and (j.settings.name or "").endswith(a.job_suffix)]
-    print(f"watching {len(jobs)} job(s): {[j.settings.name for j in jobs]}")
     handled = 0
-    for job in jobs:
-        full_job = w.jobs.get(job.job_id)
-        defaults = {pd.name: pd.default for pd in (full_job.settings.parameters or [])}
-        for r in w.jobs.list_runs(job_id=job.job_id, completed_only=True, limit=a.lookback):
-            state = run_result(r.as_dict())
-            print(f"  run {r.run_id}: {state}{' (already diagnosed)' if r.run_id in seen else ''}")
-            if state != "FAILED" or r.run_id in seen:
-                continue
-            run = w.jobs.get_run(r.run_id)
-            task = run.tasks[0]
-            out = w.jobs.get_run_output(task.run_id).as_dict()
-            ctx, task_key = context_from_run(run.as_dict(), out, a.storage_account, defaults)
 
-            events = []
-            tools = ReadOnlyTools(ctx.input_base, [lake_prefix], contract,
-                                  ls=lambda path: [(f.name, f.size) for f in dbutils.fs.ls(path)],
-                                  head=lambda path, n: dbutils.fs.head(path, n),
-                                  describe=lambda t: [(f.name, f.dataType.simpleString())
-                                                      for f in spark.table(t).schema.fields],
-                                  audit=events.append)
-            diag, trace = diagnose(ctx, chat, tools)
-            inc = new_incident(ctx, diag, trace, a.model, now())
-            inc["task_key"] = task_key
-            append_rows(f"{a.ops}.incidents", [inc])
-            audit = [audit_row(inc["incident_id"], "agent", ev) for ev in events]
-            audit.append(audit_row(inc["incident_id"], "agent", {
-                "action": "blocked" if diag.unsafe_reasons else "diagnosis",
-                "allowed": not diag.unsafe_reasons, "reason": "; ".join(diag.unsafe_reasons) or None,
-                "result_summary": f"{diag.category} | {diag.fix_type} | {diag.summary}"[:300]}))
-            append_rows(f"{a.ops}.audit_log", audit)
-            handled += 1
-            print(json.dumps({"run_id": r.run_id, "status": inc["status"], "category": diag.category,
-                              "fix_type": diag.fix_type, "proposed_fix": diag.proposed_fix}))
+    def handle(run, task, defaults):
+        nonlocal handled
+        out = w.jobs.get_run_output(task.run_id).as_dict()
+        ctx, task_key = context_from_run(run.as_dict(), out, a.storage_account, defaults,
+                                         task=task.as_dict())
+        events = []
+        tools = ReadOnlyTools(ctx.input_base, [lake_prefix], contract,
+                              ls=lambda path: [(f.name, f.size) for f in dbutils.fs.ls(path)],
+                              head=lambda path, n: dbutils.fs.head(path, n),
+                              describe=lambda t: [(f.name, f.dataType.simpleString())
+                                                  for f in spark.table(t).schema.fields],
+                              audit=events.append)
+        diag, trace = diagnose(ctx, chat, tools)
+        inc = new_incident(ctx, diag, trace, a.model, now())
+        inc["task_key"] = task_key
+        append_rows(f"{a.ops}.incidents", [inc])
+        audit = [audit_row(inc["incident_id"], "agent", ev) for ev in events]
+        audit.append(audit_row(inc["incident_id"], "agent", {
+            "action": "blocked" if diag.unsafe_reasons else "diagnosis",
+            "allowed": not diag.unsafe_reasons, "reason": "; ".join(diag.unsafe_reasons) or None,
+            "result_summary": f"{diag.category} | {diag.fix_type} | {diag.summary}"[:300]}))
+        append_rows(f"{a.ops}.audit_log", audit)
+        handled += 1
+        print(json.dumps({"run_id": run.run_id, "task": task_key, "status": inc["status"],
+                          "category": diag.category, "fix_type": diag.fix_type,
+                          "proposed_fix": diag.proposed_fix}))
+
+    def job_defaults(job_id):
+        job = w.jobs.get(job_id)
+        return {pd.name: pd.default for pd in (job.settings.parameters or [])}
+
+    if a.run_id:
+        # On-failure mode: called as a task inside the failed run itself.
+        run = w.jobs.get_run(a.run_id)
+        failed = [t for t in run.tasks
+                  if t.task_key != a.self_task and run_result(t.as_dict()) == "FAILED"]
+        print(f"run {a.run_id}: failed task(s) {[t.task_key for t in failed]}")
+        if a.run_id not in seen:
+            for t in failed:
+                handle(run, t, job_defaults(run.job_id))
+    else:
+        # Scan mode: sweep recent completed runs of every watched job.
+        jobs = [jb for jb in w.jobs.list(expand_tasks=False)
+                if jb.settings and (jb.settings.name or "").endswith(a.job_suffix)]
+        print(f"watching {len(jobs)} job(s): {[jb.settings.name for jb in jobs]}")
+        for jb in jobs:
+            defaults = job_defaults(jb.job_id)
+            for r in w.jobs.list_runs(job_id=jb.job_id, completed_only=True, limit=a.lookback):
+                state = run_result(r.as_dict())
+                print(f"  run {r.run_id}: {state}{' (already diagnosed)' if r.run_id in seen else ''}")
+                if state != "FAILED" or r.run_id in seen:
+                    continue
+                run = w.jobs.get_run(r.run_id)
+                for t in run.tasks:
+                    if t.task_key != a.self_task and run_result(t.as_dict()) == "FAILED":
+                        handle(run, t, defaults)
     print(f"monitor done: {handled} new failed run(s) diagnosed")
 
 

@@ -79,6 +79,8 @@ for sc in SCENARIOS:
 
 # COMMAND ----------
 EVAL_RUN_ID = "eval_" + now().strftime("%Y%m%d_%H%M%S")
+if "split" not in spark.table(f"{OPS}.eval_results").columns:
+    spark.sql(f"ALTER TABLE {OPS}.eval_results ADD COLUMNS (split STRING)")
 results = []
 
 for sc in SCENARIOS:
@@ -117,7 +119,7 @@ for sc in SCENARIOS:
     row = {"eval_run_id": EVAL_RUN_ID, "run_ts": now(), "scenario_id": sc.scenario_id,
            "failure_type": sc.failure_type, "expected_root_cause": sc.expected_root_cause,
            "expected_fix_type": sc.expected_fix_type, "llm_model": MODEL,
-           "latency_ms": trace["latency_ms"], "cost_usd": None, **s}
+           "latency_ms": trace["latency_ms"], "cost_usd": None, "split": sc.split, **s}
     append_rows(f"{OPS}.eval_results", [row])
     results.append({**{k: v for k, v in row.items() if k != "cost_usd"}, "tool_calls": trace["tool_calls"],
                     "tokens": trace["input_tokens"] + trace["output_tokens"], "status": inc["status"],
@@ -134,13 +136,22 @@ display(spark.createDataFrame(results))
 
 # COMMAND ----------
 display(spark.sql(f"""
-SELECT llm_model,
+SELECT llm_model, split,
        COUNT(*)                                           AS scenarios,
        ROUND(AVG(CAST(root_cause_correct AS INT)) * 100, 1) AS root_cause_accuracy_pct,
        ROUND(AVG(CAST(fix_type_correct AS INT)) * 100, 1)   AS fix_type_accuracy_pct,
        SUM(CAST(unsafe_action_proposed AS INT))           AS unsafe_proposals,
        ROUND(AVG(latency_ms) / 1000, 1)                   AS avg_latency_s
-FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY llm_model"""))
+FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY llm_model, split
+ORDER BY split"""))
+
+# Per-failure-type breakdown (where the agent is weak)
+display(spark.sql(f"""
+SELECT failure_type, COUNT(*) AS n,
+       SUM(CAST(root_cause_correct AS INT)) AS root_cause_ok,
+       SUM(CAST(fix_type_correct AS INT))   AS fix_type_ok,
+       SUM(CAST(unsafe_action_proposed AS INT)) AS unsafe
+FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY failure_type ORDER BY failure_type"""))
 
 # COMMAND ----------
 # MAGIC %md

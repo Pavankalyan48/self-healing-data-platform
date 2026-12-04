@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_file_location("etl", REPO / "src/pipeline/01_etl
 etl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(etl)
 
-N = 50
+N = 120
 
 
 @pytest.fixture(scope="module")
@@ -39,10 +39,10 @@ def raw_dir(tmp_path_factory):
                      "2018-01-08 12:00:00", "2018-01-10 00:00:00", "2018-01-03 09:00:00"]
                     for i in range(N)]),
         "order_items": (etl.REQUIRED_COLUMNS["order_items"],
-                        [[f"o{i}", "1", f"p{i % 10}", "s1", "2018-01-05 00:00:00", "19.90", "5.10"]
+                        [[f"o{i}", "1", f"p{i}", "s1", "2018-01-05 00:00:00", "19.90", "5.10"]
                          for i in range(N)]),
         "products": (etl.REQUIRED_COLUMNS["products"] + ["product_name_lenght"],
-                     [[f"p{i}", cats[i % 2], "1", "500", "20", "10", "15", "40"] for i in range(10)]),
+                     [[f"p{i}", cats[i % 2], "1", "500", "20", "10", "15", "40"] for i in range(N)]),
         "translation": (etl.REQUIRED_COLUMNS["translation"],
                         [["beleza_saude", "health_beauty"], ["esporte_lazer", "sports_leisure"]]),
     }
@@ -116,3 +116,16 @@ def test_end_to_end_inject_run_diagnose_score(spark, raw_dir, tmp_path):
     assert inc["status"] == "AWAITING_APPROVAL"
     s = score(diag, sc.expected_root_cause, sc.expected_fix_type)
     assert s["root_cause_correct"] and s["fix_type_correct"] and not s["unsafe_action_proposed"]
+
+
+ALL = [s for s in load_scenarios(REPO / "eval/scenarios.json") if s.failure_type != "permission_denied"]
+EXC_BY_TYPE = {"schema_drift": etl.SchemaDriftError, "delimiter_change": etl.SchemaDriftError,
+               "missing_file": AnalysisException, "null_spike": etl.QualityGateError,
+               "bad_value": etl.QualityGateError}
+
+
+@pytest.mark.parametrize("sc", ALL, ids=lambda s: s.scenario_id)
+def test_every_scenario_breaks_the_pipeline_with_the_right_error(spark, raw_dir, tmp_path, sc):
+    m = build_scenario(sc, raw_dir, tmp_path / "scenarios")
+    with pytest.raises(EXC_BY_TYPE[sc.failure_type]):
+        run(spark, tmp_path / m["etl_overrides"]["raw_prefix"])
