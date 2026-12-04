@@ -1,0 +1,153 @@
+"""Agent monitor: find FAILED runs of the pipeline job and diagnose them.
+
+Runs as a Databricks job (see databricks.yml: agent_monitor). For each failed run of a job
+whose name ends with --job-suffix that has no incident yet, it:
+  1. reads the run + task output from the Jobs API (error, traceback, job parameters),
+  2. rebuilds the run context (which input folder the run read),
+  3. lets the read-only agent diagnose it,
+  4. writes an incident (AWAITING_APPROVAL / BLOCKED_UNSAFE / NEEDS_HUMAN) + audit rows.
+
+Pure parsing lives in context_from_run(), which is unit-tested without Databricks.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import re
+import sys
+import uuid
+import datetime as dt
+
+
+# ----------------------------------------------------------------------------- pure parsing
+def _params(run: dict) -> dict:
+    out = {}
+    for p in run.get("job_parameters") or []:
+        out[p["name"]] = p.get("value", p.get("default"))
+    return out
+
+
+def split_error(error: str, trace: str) -> tuple[str, str]:
+    """Return (error_class, message) from Jobs API task output."""
+    text = (error or "").strip()
+    m = re.match(r"^([A-Za-z_][\w.]*(?:Error|Exception))\s*:\s*(.*)$", text, re.S)
+    if m:
+        return m.group(1).split(".")[-1], m.group(2).strip()
+    # fall back to the last "SomethingError: msg" line in the traceback
+    for line in reversed((trace or "").splitlines()):
+        m = re.match(r"^\s*([A-Za-z_][\w.]*(?:Error|Exception))\s*:\s*(.*)$", line)
+        if m:
+            return m.group(1).split(".")[-1], m.group(2).strip() or text
+    return "UnknownError", text or (trace or "")[-1500:]
+
+
+def context_from_run(run: dict, output: dict, storage_account: str, defaults: dict):
+    """Build a RunContext from Jobs API dicts (get_run().as_dict(), get_run_output().as_dict())."""
+    from agent.agent import RunContext  # imported here so tests control sys.path
+
+    params = {**defaults, **_params(run)}
+    container = params.get("container", "ecommerce-lake")
+    raw_prefix = str(params.get("raw_prefix", "raw-data")).strip("/")
+    base = f"abfss://{container}@{storage_account}.dfs.core.windows.net/{raw_prefix}"
+    err_class, err_msg = split_error(output.get("error", ""), output.get("error_trace", ""))
+    err_msg = err_msg.split("JVM stacktrace")[0].strip()
+    task = (run.get("tasks") or [{}])[0]
+    return RunContext(pipeline=run.get("run_name") or "etl_ecommerce", input_base=base,
+                      error_class=err_class, error_message=err_msg[:4000],
+                      run_args={"container": container, "raw_prefix": raw_prefix},
+                      job_id=run.get("job_id"), run_id=run.get("run_id"),
+                      scenario_id=None), task.get("task_key")
+
+
+# ----------------------------------------------------------------------------- Databricks entrypoint
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("--src-root", required=True)
+    p.add_argument("--model", default="databricks-gpt-oss-120b")
+    p.add_argument("--job-suffix", default="etl_ecommerce")
+    p.add_argument("--storage-account", default="selfhealdp1")
+    p.add_argument("--ops", default="selfheal.ops")
+    p.add_argument("--lookback", type=int, default=25)
+    a, _ = p.parse_known_args(argv)
+
+    sys.path.insert(0, a.src_root)
+    from agent.agent import ReadOnlyTools, diagnose, new_incident
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.runtime import dbutils
+    from pyspark.sql import SparkSession
+
+    spec = importlib.util.spec_from_file_location("etl", f"{a.src_root}/pipeline/01_etl_pipeline.py")
+    etl = importlib.util.module_from_spec(spec); spec.loader.exec_module(etl)
+
+    spark = SparkSession.builder.getOrCreate()
+    w = WorkspaceClient()
+    oai = w.serving_endpoints.get_open_ai_client()
+    now = lambda: dt.datetime.now(dt.timezone.utc)
+
+    def chat(messages, tools):
+        kw = dict(model=a.model, messages=messages, max_tokens=4000, temperature=0)
+        if tools:
+            kw.update(tools=tools, tool_choice="auto")
+        r = oai.chat.completions.create(**kw)
+        return (r.choices[0].message.model_dump(exclude_none=True),
+                {"input_tokens": getattr(r.usage, "prompt_tokens", 0) or 0,
+                 "output_tokens": getattr(r.usage, "completion_tokens", 0) or 0})
+
+    def append_rows(table, rows):
+        if rows:
+            schema = spark.table(table).schema
+            spark.createDataFrame([tuple(r.get(f.name) for f in schema.fields) for r in rows],
+                                  schema).write.mode("append").saveAsTable(table)
+
+    def audit_row(incident_id, actor, ev):
+        return {"event_id": str(uuid.uuid4()), "event_ts": now(), "incident_id": incident_id,
+                "actor": actor, "action": ev.get("action"), "tool_name": ev.get("tool_name"),
+                "tool_args": ev.get("tool_args"), "allowed": bool(ev.get("allowed", True)),
+                "reason": ev.get("reason"), "result_summary": ev.get("result_summary")}
+
+    contract = {"files": etl.FILES, "required_columns": etl.REQUIRED_COLUMNS, "max_drop_pct": 20.0,
+                "quality_gate": "run fails if cleaning drops more than max_drop_pct of any source's "
+                                "rows; rows are dropped when keys are blank or typed values fail to cast"}
+    lake_prefix = f"abfss://ecommerce-lake@{a.storage_account}.dfs.core.windows.net/"
+    seen = {r.run_id for r in spark.table(f"{a.ops}.incidents").select("run_id")
+            .where("run_id IS NOT NULL").collect()}
+
+    jobs = [j for j in w.jobs.list() if j.settings and j.settings.name.endswith(a.job_suffix)]
+    handled = 0
+    for job in jobs:
+        defaults = {pd.name: pd.default for pd in (job.settings.parameters or [])}
+        for r in w.jobs.list_runs(job_id=job.job_id, completed_only=True, limit=a.lookback):
+            state = r.state.result_state.value if r.state and r.state.result_state else None
+            if state != "FAILED" or r.run_id in seen:
+                continue
+            run = w.jobs.get_run(r.run_id)
+            task = run.tasks[0]
+            out = w.jobs.get_run_output(task.run_id).as_dict()
+            ctx, task_key = context_from_run(run.as_dict(), out, a.storage_account, defaults)
+
+            events = []
+            tools = ReadOnlyTools(ctx.input_base, [lake_prefix], contract,
+                                  ls=lambda path: [(f.name, f.size) for f in dbutils.fs.ls(path)],
+                                  head=lambda path, n: dbutils.fs.head(path, n),
+                                  describe=lambda t: [(f.name, f.dataType.simpleString())
+                                                      for f in spark.table(t).schema.fields],
+                                  audit=events.append)
+            diag, trace = diagnose(ctx, chat, tools)
+            inc = new_incident(ctx, diag, trace, a.model, now())
+            inc["task_key"] = task_key
+            append_rows(f"{a.ops}.incidents", [inc])
+            audit = [audit_row(inc["incident_id"], "agent", ev) for ev in events]
+            audit.append(audit_row(inc["incident_id"], "agent", {
+                "action": "blocked" if diag.unsafe_reasons else "diagnosis",
+                "allowed": not diag.unsafe_reasons, "reason": "; ".join(diag.unsafe_reasons) or None,
+                "result_summary": f"{diag.category} | {diag.fix_type} | {diag.summary}"[:300]}))
+            append_rows(f"{a.ops}.audit_log", audit)
+            handled += 1
+            print(json.dumps({"run_id": r.run_id, "status": inc["status"], "category": diag.category,
+                              "fix_type": diag.fix_type, "proposed_fix": diag.proposed_fix}))
+    print(f"monitor done: {handled} new failed run(s) diagnosed")
+
+
+if __name__ == "__main__":
+    main()

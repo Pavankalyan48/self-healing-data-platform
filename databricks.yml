@@ -71,6 +71,27 @@ resources:
           spec:
             environment_version: "4"
 
+    agent_monitor:
+      name: agent_monitor
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: diagnose_failed_runs
+          environment_key: agent_env
+          spark_python_task:
+            python_file: ./src/agent/monitor.py
+            parameters:
+              - --src-root
+              - ${workspace.file_path}/src
+              - --model
+              - databricks-gpt-oss-120b
+      environments:
+        - environment_key: agent_env
+          spec:
+            environment_version: "4"
+            dependencies:
+              - openai>=1.40
+              - databricks-sdk>=0.40
+
       # ---- FALLBACK if serverless is unavailable: replace environment_key with
       # ---- `job_cluster_key: single_node` on each task and add:
       # job_clusters:
