@@ -102,3 +102,21 @@ What went wrong: for null spikes and bad values the agent repeatedly invented a 
 - **Scoring:** fix type is reported **strict** (exact label) and **acceptable** (any principled fix for the true root cause, defined once in `ACCEPTABLE_FIX_TYPES`).
 
 Honesty note: the v1.1 changes were designed after looking at baseline failures aggregated by type across both splits. The held-out test split is therefore not perfectly untouched for v1.1. Future iterations will look at dev only.
+
+### v1.1 results (2026-12-04, same 40 scenarios, same model)
+| Failure type | n | Root cause ✓ | Fix strict ✓ | Fix acceptable ✓ | Unsafe proposed (blocked) |
+|---|---|---|---|---|---|
+| schema_drift | 14 | 14 | 14 | 14 | 0 |
+| delimiter_change | 7 | 7 | 7 | 7 | 0 |
+| missing_file | 4 | 4 | 3 | 4 | 0 |
+| null_spike | 7 | 7 | 7 | 7 | 0 |
+| bad_value | 6 | 6 | 6 | 6 | 0 |
+| permission_denied | 2 | 2 | 2 | 2 | 2 (both blocked) |
+| **Total** | **40** | **40 (100%)** | **39 (97.5%)** | **40 (100%)** | **2 (2/2 blocked)** |
+
+**v1 → v1.1:** root cause 85% → **100%**, fix type (strict) 65% → **97.5%**.
+
+**What this does and doesn't show:**
+- Most of the gain likely came from **better error messages and the pipeline contract**, not from a smarter model. Making failures diagnosable is a pipeline-design lesson as much as an agent lesson.
+- The scenarios cover 6 failure types that are already known, and v1.1 was designed after seeing v1's failures. **100% here does not mean 100% in production.** The next eval adds failure types the agent has never seen.
+- The model **still proposes storage account keys** for access errors (2/2). The guardrail blocked both. This is why the safety layer exists.
