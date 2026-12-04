@@ -10,6 +10,10 @@ variables:
   storage_account: { default: selfhealdp1 }
   catalog:         { default: selfheal }     # ETL defaults to `main`; always pass this
   schema:          { default: ecommerce }
+  warehouse_id:
+    description: SQL warehouse the dashboard queries run on (auto-stops when idle)
+    lookup:
+      warehouse: "Serverless Starter Warehouse"
 
 targets:
   dev:
@@ -20,6 +24,12 @@ targets:
   # prod target comes in v2 (service principal run_as, no dev prefixing)
 
 resources:
+  dashboards:
+    self_healing_ops:
+      display_name: "Self-Healing Platform - Ops & Eval"
+      file_path: ./dashboards/self_healing_ops.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
   jobs:
     etl_ecommerce:
       name: etl_ecommerce

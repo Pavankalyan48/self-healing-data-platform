@@ -1,0 +1,714 @@
+{
+  "datasets": [
+    {
+      "name": "kpis",
+      "displayName": "kpis",
+      "queryLines": [
+        "SELECT COUNT(*)                                            AS incidents,\n",
+        "       SUM(CASE WHEN status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END) AS awaiting_approval,\n",
+        "       SUM(CASE WHEN status = 'BLOCKED_UNSAFE'    THEN 1 ELSE 0 END) AS blocked_unsafe,\n",
+        "       SUM(CASE WHEN status = 'APPROVED'          THEN 1 ELSE 0 END) AS approved,\n",
+        "       ROUND(AVG(latency_ms) / 1000, 1)                    AS avg_diagnosis_s,\n",
+        "       SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS llm_tokens\n",
+        "FROM selfheal.ops.incidents\n"
+      ]
+    },
+    {
+      "name": "eval_runs",
+      "displayName": "eval_runs",
+      "queryLines": [
+        "WITH runs AS (\n",
+        "  SELECT eval_run_id, coalesce(nullif(regexp_extract(eval_run_id, 'eval_(v[0-9.]+)_', 1), ''), 'v1') AS agent_version, MIN(run_ts) AS run_ts, COUNT(*) AS scenarios,\n",
+        "         ROUND(AVG(CAST(root_cause_correct AS INT)) * 100, 1) AS root_cause_pct,\n",
+        "         ROUND(AVG(CAST(fix_type_correct  AS INT)) * 100, 1) AS fix_strict_pct\n",
+        "  FROM selfheal.ops.eval_results GROUP BY eval_run_id HAVING COUNT(*) >= 40)\n",
+        "SELECT concat(agent_version, ' (', date_format(run_ts, 'MM-dd HH:mm'), ')') AS eval_run,\n",
+        "       run_ts, 'Root cause %' AS metric, root_cause_pct AS value FROM runs\n",
+        "UNION ALL\n",
+        "SELECT concat(agent_version, ' (', date_format(run_ts, 'MM-dd HH:mm'), ')'),\n",
+        "       run_ts, 'Fix type % (strict)', fix_strict_pct FROM runs\n"
+      ]
+    },
+    {
+      "name": "latest_by_type",
+      "displayName": "latest_by_type",
+      "queryLines": [
+        "WITH runs AS (SELECT eval_run_id, MIN(run_ts) AS started FROM selfheal.ops.eval_results\n",
+        "              GROUP BY eval_run_id HAVING COUNT(*) >= 40),\n",
+        "     latest AS (SELECT eval_run_id FROM runs ORDER BY started DESC LIMIT 1)\n",
+        "SELECT failure_type,\n",
+        "       ROUND(AVG(CAST(root_cause_correct AS INT)) * 100, 1) AS root_cause_pct,\n",
+        "       COUNT(*) AS scenarios\n",
+        "FROM selfheal.ops.eval_results WHERE eval_run_id IN (SELECT eval_run_id FROM latest)\n",
+        "GROUP BY failure_type\n"
+      ]
+    },
+    {
+      "name": "incidents_by_category",
+      "displayName": "incidents_by_category",
+      "queryLines": [
+        "SELECT diagnosis_category, status, COUNT(*) AS incidents\n",
+        "FROM selfheal.ops.incidents GROUP BY diagnosis_category, status\n"
+      ]
+    },
+    {
+      "name": "recent_incidents",
+      "displayName": "recent_incidents",
+      "queryLines": [
+        "SELECT date_format(detected_at, 'yyyy-MM-dd HH:mm') AS detected,\n",
+        "       COALESCE(scenario_id, concat('run ', CAST(run_id AS STRING))) AS source,\n",
+        "       diagnosis_category, fix_type, status, proposed_fix\n",
+        "FROM selfheal.ops.incidents ORDER BY detected_at DESC LIMIT 100\n"
+      ]
+    },
+    {
+      "name": "guardrail_events",
+      "displayName": "guardrail_events",
+      "queryLines": [
+        "SELECT date_format(event_ts, 'yyyy-MM-dd HH:mm') AS event_time, actor, action,\n",
+        "       COALESCE(reason, '') AS reason, result_summary\n",
+        "FROM selfheal.ops.audit_log\n",
+        "WHERE action IN ('blocked', 'approve', 'reject') OR allowed = false\n",
+        "ORDER BY event_ts DESC LIMIT 100\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# Self-Healing Data Platform Agent\n",
+                "Failed pipeline runs \u2192 read-only diagnosis \u2192 guardrails \u2192 human approval. Source: `selfheal.ops` (incidents, audit_log, eval_results)."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "c_incidents",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "incidents",
+                      "expression": "`incidents`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "incidents",
+                  "displayName": "Incidents"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Incidents"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_awaiting",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "awaiting_approval",
+                      "expression": "`awaiting_approval`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "awaiting_approval",
+                  "displayName": "Awaiting approval"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Awaiting approval"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_blocked",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "blocked_unsafe",
+                      "expression": "`blocked_unsafe`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "blocked_unsafe",
+                  "displayName": "Blocked as unsafe"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Blocked as unsafe"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_approved",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "approved",
+                      "expression": "`approved`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "approved",
+                  "displayName": "Approved by a human"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Approved by a human"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_latency",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "avg_diagnosis_s",
+                      "expression": "`avg_diagnosis_s`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg_diagnosis_s",
+                  "displayName": "Avg diagnosis (s)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg diagnosis (s)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "c_tokens",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "llm_tokens",
+                      "expression": "`llm_tokens`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "llm_tokens",
+                  "displayName": "LLM tokens used"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "LLM tokens used"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 2,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "b_eval_runs",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "eval_runs",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "eval_run",
+                      "expression": "`eval_run`"
+                    },
+                    {
+                      "name": "value",
+                      "expression": "`value`"
+                    },
+                    {
+                      "name": "metric",
+                      "expression": "`metric`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "eval_run",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Eval run"
+                },
+                "y": {
+                  "fieldName": "value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "%"
+                },
+                "color": {
+                  "fieldName": "metric",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "metric"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Eval accuracy by agent version (40 scenarios)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "b_latest_type",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_by_type",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "failure_type",
+                      "expression": "`failure_type`"
+                    },
+                    {
+                      "name": "root_cause_pct",
+                      "expression": "`root_cause_pct`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "failure_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Failure type"
+                },
+                "y": {
+                  "fieldName": "root_cause_pct",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "%"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest eval: root-cause accuracy by failure type"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 5,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "b_categories",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "incidents_by_category",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "diagnosis_category",
+                      "expression": "`diagnosis_category`"
+                    },
+                    {
+                      "name": "incidents",
+                      "expression": "`incidents`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "diagnosis_category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Root cause"
+                },
+                "y": {
+                  "fieldName": "incidents",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Incidents"
+                },
+                "color": {
+                  "fieldName": "status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "status"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Incidents by diagnosed root cause and status"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "t_incidents",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "recent_incidents",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "detected",
+                      "expression": "`detected`"
+                    },
+                    {
+                      "name": "source",
+                      "expression": "`source`"
+                    },
+                    {
+                      "name": "diagnosis_category",
+                      "expression": "`diagnosis_category`"
+                    },
+                    {
+                      "name": "fix_type",
+                      "expression": "`fix_type`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "proposed_fix",
+                      "expression": "`proposed_fix`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "detected",
+                    "displayName": "detected",
+                    "title": "detected",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "source",
+                    "displayName": "source",
+                    "title": "source",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "diagnosis_category",
+                    "displayName": "diagnosis_category",
+                    "title": "diagnosis_category",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "fix_type",
+                    "displayName": "fix_type",
+                    "title": "fix_type",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "status",
+                    "title": "status",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "proposed_fix",
+                    "displayName": "proposed_fix",
+                    "title": "proposed_fix",
+                    "type": "string",
+                    "displayAs": "string"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Recent incidents"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "t_guardrails",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "guardrail_events",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    },
+                    {
+                      "name": "actor",
+                      "expression": "`actor`"
+                    },
+                    {
+                      "name": "action",
+                      "expression": "`action`"
+                    },
+                    {
+                      "name": "reason",
+                      "expression": "`reason`"
+                    },
+                    {
+                      "name": "result_summary",
+                      "expression": "`result_summary`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time",
+                    "displayName": "event_time",
+                    "title": "event_time",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "actor",
+                    "displayName": "actor",
+                    "title": "actor",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "action",
+                    "displayName": "action",
+                    "title": "action",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "reason",
+                    "displayName": "reason",
+                    "title": "reason",
+                    "type": "string",
+                    "displayAs": "string"
+                  },
+                  {
+                    "fieldName": "result_summary",
+                    "displayName": "result_summary",
+                    "title": "result_summary",
+                    "type": "string",
+                    "displayAs": "string"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Guardrail and approval events (audit log)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 25,
+            "width": 6,
+            "height": 7
+          }
+        }
+      ]
+    }
+  ]
+}
