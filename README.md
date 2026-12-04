@@ -77,3 +77,6 @@ CI/CD: every push to `main` runs pytest (54 tests incl. local Spark) → `databr
 2. `etl_ecommerce` rerun with `raw_prefix=scenarios/run_d6b83db9ed` (schema-drift input): **Failed** with `SchemaDriftError ... missing required columns ['price']`.
 3. `agent_monitor` found the failed run in the job history, diagnosed it, and opened an incident:
    `schema_drift` / `code_change:column_mapping` / **AWAITING_APPROVAL**, with the proposed fix "map `unit_price` to `price` before validation". It skipped the successful run.
+
+### Auto-trigger on failure: verified (2026-12-04)
+`etl_ecommerce` run `122643825472241` with the missing-products-file input: the `etl` task failed, then `diagnose_on_failure` (`run_if: AT_LEAST_ONE_FAILED`) started automatically. It diagnosed `missing_source_file` / `ops:rerun_after_upstream_delivery` and opened an incident **AWAITING_APPROVAL**. No manual steps were involved.
