@@ -1,6 +1,6 @@
 # Self-Healing Data Platform Agent
 
-**When a data pipeline fails, an AI agent investigates it with read-only tools, finds the root cause, proposes a fix, blocks unsafe fixes, and waits for a human to approve.**
+**When a data pipeline fails, an AI agent investigates it with read-only tools, finds the root cause, and proposes a fix. Unsafe fixes are blocked. After a human approves, the agent opens a PR, and once a human merges it, CI deploys the fix and the agent repairs the failed run.**
 
 Built on **Azure Databricks** (serverless, Unity Catalog, Asset Bundles, AI/BI) and **ADLS Gen2**, with an LLM from the Databricks Foundation Model API. Deployed via GitHub Actions CI/CD. Every number in this README was measured from the `selfheal.ops` tables, not estimated.
 
@@ -18,6 +18,7 @@ Built on **Azure Databricks** (serverless, Unity Catalog, Asset Bundles, AI/BI) 
 - **The biggest gain came from the pipeline, not the model.** Making quality-gate errors say *which column* failed and *why* removed the agent's hallucinated causes (details below).
 - **The guardrail earns its keep.** On every access failure, the model suggested putting a storage account key in config. All of those suggestions were blocked and logged.
 - **Real job failures are diagnosed automatically.** When the ETL task fails, a `run_if: AT_LEAST_ONE_FAILED` task starts the agent on that same run within seconds.
+- **It heals, with two human checkpoints.** A real failed run went from failure to agent PR, human merge, CI/CD and repair, then succeeded on the original broken input ([PR #1](https://github.com/Pavankalyan48/self-healing-data-platform/pull/1)).
 
 ## How it works
 
@@ -65,6 +66,29 @@ flowchart LR
 3. **Policy guard:** rejects fixes that loosen the quality gate, coerce bad values to NULL, add storage secrets, grant the agent access, or drop tables. Those incidents become `BLOCKED_UNSAFE`.
 4. **Approval gate:** `AWAITING_APPROVAL` → `APPROVED` / `REJECTED`, only by a named human. Blocked proposals can never be approved.
 5. **Monitor** (`src/agent/monitor.py`): runs inside the failed job (on-failure task) or as a sweep job that reads failed runs from the Jobs API.
+
+## Self-healing loop (v2)
+
+| Failure type | After a human approves |
+|---|---|
+| Code fix (column renamed, delimiter changed) | The agent opens a PR that changes **only** `src/pipeline/source_overrides.json` (a validated column alias or delimiter, scoped to that input feed). A human merges, CI tests and deploys, then `apply_fixes` runs a Databricks **Repair Run** of the original failed run **with its original inputs**. |
+| Missing input file | Waits (`WAITING_UPSTREAM`) until the file arrives, then repairs the run. |
+| Bad or blank data | Alerts the upstream owner (`ALERTED_UPSTREAM`). It never reruns on bad data. |
+| Access denied | Never automated (`NEEDS_HUMAN`). |
+
+The agent never writes free-form code. Its proposed override is validated against the pipeline contract: the file must exist, the target column must be a required column, and the delimiter must be on the allow-list. Every transition is in the audit log.
+
+**Verified end to end (2026-12-04), run `371029764797591`:**
+1. Upstream renamed `customer_id` → `cust_id`. `etl` failed with `SchemaDriftError`, and `diagnose_on_failure` proposed `{"file": "orders", "column_aliases": {"cust_id": "customer_id"}}`.
+2. A human approved via the `review_incident` job, and the agent opened **PR #1** with exactly that one-line override plus its evidence.
+3. A human merged. CI ran 160 tests, deployed, and triggered `apply_fixes`.
+4. Repair re-ran `etl` on the **same broken input** with the override: `Reading from .../scenarios/run_d7d1efb530 with source overrides {"orders": {"column_aliases": {"cust_id": "customer_id"}}}`, **SUCCESS**, 99,441 orders / 112,650 items, 0 dropped.
+
+**Bugs this demo caught (fixed, with tests):**
+- The first repair reported success but had silently run on the job's **default** inputs (`raw-data`), so it never tested the fix. It was reset by hand. Repairs now pass the original run's parameters, and a repair that ran on different inputs counts as `REPAIR_FAILED`, never `HEALED`.
+- A second repair of the same run needs the previous repair's ID, which the Jobs API only returns with `include_history=True`.
+- A crash mid-repair left the incident stuck at `REPAIRING`. Errors now become `REPAIR_FAILED`, and stale `REPAIRING` incidents resume.
+- One failed task produced two incidents (duplicate task attempts). Attempts are now de-duplicated.
 
 ## Safety by design
 
@@ -129,22 +153,25 @@ flowchart LR
 | AI | Databricks Foundation Model API (`databricks-gpt-oss-120b`), OpenAI-compatible tool calling |
 | Orchestration | Databricks Workflows: `run_if` on-failure task, Jobs API |
 | Analytics | Databricks AI/BI dashboard (defined in code) |
-| DevOps | Databricks Asset Bundles, GitHub Actions (pytest → bundle validate → bundle deploy), 137 tests incl. local Spark |
+| DevOps | Databricks Asset Bundles, GitHub Actions (pytest → bundle validate → bundle deploy), 160+ tests incl. local Spark |
 
 ## Repository layout
 
 ```
-databricks.yml                 # Asset Bundle: 3 serverless jobs + AI/BI dashboard
+databricks.yml                 # Asset Bundle: 5 serverless jobs + AI/BI dashboard
 src/pipeline/01_etl_pipeline.py    # ETL, reject rules, quality gate, pipeline contract
 src/agent/agent.py             # tools, diagnosis loop, policy guard, approval gate, scoring
 src/agent/monitor.py           # diagnoses failed job runs (on-failure task or sweep)
+src/agent/remediation.py       # validate agent fixes, PR via GitHub API, healer state machine
+src/agent/apply_fixes.py       # jobs: review_incident (human decision) and apply_fixes (healer)
+src/pipeline/source_overrides.json  # the ONLY thing approved code fixes may change
 src/failure_injection/injector.py  # builds corrupted copies of raw data per scenario
 eval/scenarios.json            # 40 scenarios + ground truth, dev/test split
 notebooks/03_agent_v1.py       # eval harness (generated from src/ by tools/build_notebooks.py)
 dashboards/                    # dashboard JSON (generated by tools/build_dashboard.py)
 sql/ops_tables.sql             # incidents, audit_log (append-only), eval_results
 setup/                         # one-time Azure + Unity Catalog setup
-tests/                         # 137 pytest tests: agent, guardrails, injector, ETL on local Spark, dashboard SQL
+tests/                         # 160+ pytest tests: agent, guardrails, injector, ETL on local Spark, dashboard SQL
 .github/workflows/ci.yml       # test → validate → deploy
 ```
 
@@ -164,5 +191,6 @@ tests/                         # 137 pytest tests: agent, guardrails, injector, 
 
 - [x] **v1:** pipeline, failure injector, read-only agent, guardrails, approval gate, audit log, CI/CD, on-failure trigger
 - [x] **v1.1:** diagnosable errors, pipeline contract, 40-scenario eval with dev/test split, AI/BI dashboard
-- [ ] **v2:** harder eval with unseen failure types; approved fixes applied automatically (code fixes → GitHub PR → CI → deploy → Repair Run; ops fixes → Repair Run)
+- [x] **v2:** approved fixes applied automatically (code fixes → GitHub PR → CI → deploy → Repair Run; missing input → wait → Repair Run; bad data → alert), verified end to end on a real failed run
+- [ ] **v2.1:** harder eval with failure types the agent has never seen; measure how often its proposed override is exactly right (`remediation_correct`)
 - [ ] **v3:** streaming (Auto Loader / Structured Streaming, then Event Hubs) and a second domain: the same agent monitoring a financial-transactions pipeline (PaySim)
