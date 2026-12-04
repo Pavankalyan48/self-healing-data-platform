@@ -28,6 +28,20 @@ def _params(run: dict) -> dict:
     return out
 
 
+def run_result(run: dict) -> str | None:
+    """FAILED / SUCCESS / ... from either the legacy `state` or the newer `status` block."""
+    st = (run.get("state") or {}).get("result_state")
+    if st:
+        return st
+    term = ((run.get("status") or {}).get("termination_details") or {})
+    code, typ = term.get("code"), term.get("type")
+    if code == "SUCCESS":
+        return "SUCCESS"
+    if code or typ in ("CLIENT_ERROR", "INTERNAL_ERROR", "CLOUD_FAILURE"):
+        return "FAILED" if code not in ("CANCELED", "USER_CANCELED") else "CANCELED"
+    return None
+
+
 def split_error(error: str, trace: str) -> tuple[str, str]:
     """Return (error_class, message) from Jobs API task output."""
     text = (error or "").strip()
@@ -113,12 +127,16 @@ def main(argv=None):
     seen = {r.run_id for r in spark.table(f"{a.ops}.incidents").select("run_id")
             .where("run_id IS NOT NULL").collect()}
 
-    jobs = [j for j in w.jobs.list() if j.settings and j.settings.name.endswith(a.job_suffix)]
+    jobs = [j for j in w.jobs.list(expand_tasks=False)
+            if j.settings and (j.settings.name or "").endswith(a.job_suffix)]
+    print(f"watching {len(jobs)} job(s): {[j.settings.name for j in jobs]}")
     handled = 0
     for job in jobs:
-        defaults = {pd.name: pd.default for pd in (job.settings.parameters or [])}
+        full_job = w.jobs.get(job.job_id)
+        defaults = {pd.name: pd.default for pd in (full_job.settings.parameters or [])}
         for r in w.jobs.list_runs(job_id=job.job_id, completed_only=True, limit=a.lookback):
-            state = r.state.result_state.value if r.state and r.state.result_state else None
+            state = run_result(r.as_dict())
+            print(f"  run {r.run_id}: {state}{' (already diagnosed)' if r.run_id in seen else ''}")
             if state != "FAILED" or r.run_id in seen:
                 continue
             run = w.jobs.get_run(r.run_id)

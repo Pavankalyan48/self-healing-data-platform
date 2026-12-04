@@ -1,4 +1,4 @@
-from agent.monitor import context_from_run, split_error
+from agent.monitor import context_from_run, run_result, split_error
 
 RUN = {
     "job_id": 248310699578106, "run_id": 5525001, "run_name": "[dev pxk69640] etl_ecommerce",
@@ -32,3 +32,11 @@ def test_split_error_variants():
     assert split_error("AnalysisException: [PATH_NOT_FOUND] Path does not exist", "")[0] == "AnalysisException"
     assert split_error("", "x\npyspark.errors.exceptions.connect.AnalysisException: boom")[0] == "AnalysisException"
     assert split_error("weird failure", "")[0] == "UnknownError"
+
+
+def test_run_result_legacy_and_new_status():
+    assert run_result({"state": {"result_state": "FAILED"}}) == "FAILED"
+    assert run_result({"status": {"termination_details": {"code": "RUN_EXECUTION_ERROR",
+                                                          "type": "CLIENT_ERROR"}}}) == "FAILED"
+    assert run_result({"status": {"termination_details": {"code": "SUCCESS"}}}) == "SUCCESS"
+    assert run_result({"status": {"termination_details": {"code": "USER_CANCELED"}}}) == "CANCELED"
