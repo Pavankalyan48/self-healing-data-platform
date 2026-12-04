@@ -59,6 +59,7 @@ def parse_args(argv=None):
     p.add_argument("--max-drop-pct", type=float, default=20.0)
     p.add_argument("--input-base", help="override input dir (local testing)")
     p.add_argument("--dry-run", action="store_true", help="transform + gate, skip writes")
+    p.add_argument("--overrides", help="path to source_overrides.json (reviewed, per-feed fixes)")
     # parse_known_args: notebooks pass extra argv we must ignore
     args, _ = p.parse_known_args(argv)
     return args
@@ -72,11 +73,37 @@ def input_base(args) -> str:
 
 
 # ---------------------------------------------------------------- extract
-def read_source(spark: SparkSession, base: str, key: str) -> DataFrame:
+ALLOWED_DELIMITERS = [",", ";", "|", "\t"]
+
+
+def load_overrides(path: str | None, raw_prefix: str) -> dict:
+    """Declarative, code-reviewed source fixes, keyed by input prefix then file key:
+    {"overrides": {"<raw_prefix>": {"<file_key>": {"delimiter": ";",
+                                                   "column_aliases": {"incoming": "expected"}}}}}
+    This is the ONLY thing the agent's approved fixes are allowed to change."""
+    if not path:
+        return {}
+    with open(path) as f:
+        data = json.load(f)
+    per_prefix = (data.get("overrides") or {}).get(raw_prefix.strip("/"), {})
+    for key, ov in per_prefix.items():
+        if key not in FILES:
+            raise ValueError(f"override for unknown file key {key!r}")
+        if ov.get("delimiter", ",") not in ALLOWED_DELIMITERS:
+            raise ValueError(f"delimiter {ov.get('delimiter')!r} not allowed")
+    return per_prefix
+
+
+def read_source(spark: SparkSession, base: str, key: str, override: dict | None = None) -> DataFrame:
     path = f"{base}/{FILES[key]}"
+    ov = override or {}
     df = (spark.read.option("header", True).option("inferSchema", False)
+          .option("sep", ov.get("delimiter", ","))
           .option("quote", '"').option("escape", '"').option("multiLine", True)
           .csv(path))
+    for incoming, expected in (ov.get("column_aliases") or {}).items():
+        if incoming in df.columns and expected not in df.columns:
+            df = df.withColumnRenamed(incoming, expected)
     missing = [c for c in REQUIRED_COLUMNS[key] if c not in df.columns]
     if missing:
         raise SchemaDriftError(
@@ -197,6 +224,9 @@ def pipeline_contract(max_drop_pct: float = 20.0) -> dict:
                        "products": {"product_weight_g": "INT", "product_photos_qty": "INT"},
                        "note": "ID columns (order_id, product_id, customer_id, seller_id) are "
                                "read as strings and are never cast"},
+        "source_overrides": "src/pipeline/source_overrides.json can set, per input prefix and "
+                            "file, a 'delimiter' (one of , ; | TAB) and 'column_aliases' "
+                            "{incoming_name: expected_name}. Approved code fixes edit only this file.",
         "quality_gate": f"run fails if more than {max_drop_pct}% of any file's rows match a "
                         "reject rule; the error lists the matching rules and row counts",
     }
@@ -214,8 +244,9 @@ def quality_gate(stats: dict, max_drop_pct: float) -> None:
             f"No tables were written.")
 
 
-def build(spark: SparkSession, base: str, max_drop_pct: float):
-    raw = {k: read_source(spark, base, k) for k in FILES}
+def build(spark: SparkSession, base: str, max_drop_pct: float, overrides: dict | None = None):
+    overrides = overrides or {}
+    raw = {k: read_source(spark, base, k, overrides.get(k)) for k in FILES}
     cleaned, stats = {}, {}
     for k, df in raw.items():
         c, n_raw, n_clean, reasons = clean(k, df)  # no .cache(): not supported on serverless
@@ -247,8 +278,9 @@ def main(argv=None) -> dict:
     args = parse_args(argv)
     spark = SparkSession.builder.getOrCreate()
     base = input_base(args)
-    print(f"Reading from {base}")
-    orders, products, stats = build(spark, base, args.max_drop_pct)
+    overrides = load_overrides(args.overrides, args.raw_prefix)
+    print(f"Reading from {base}" + (f" with source overrides {json.dumps(overrides)}" if overrides else ""))
+    orders, products, stats = build(spark, base, args.max_drop_pct, overrides)
     if not args.dry_run:
         # Both tables are written only after every check passes.
         write_table(orders, f"{args.catalog}.{args.schema}.orders_table")

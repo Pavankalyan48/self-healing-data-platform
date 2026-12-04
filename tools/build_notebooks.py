@@ -19,6 +19,7 @@ def main():
     etl = strip_main(etl, 'if __name__ == "__main__":')
     inj = strip_main((ROOT / "src/failure_injection/injector.py").read_text(), "def main(argv=None)")
     agent = (ROOT / "src/agent/agent.py").read_text()
+    remediation = (ROOT / "src/agent/remediation.py").read_text()
     scenarios = (ROOT / "eval/scenarios.json").read_text()
     glue = (ROOT / "tools/notebook_glue_03.py").read_text()
 
@@ -32,6 +33,7 @@ def main():
     nb += cell_md("## Failure injector (from src/failure_injection/injector.py)") + SEP + inj
     nb += SEP + 'SCENARIOS_JSON = r"""' + scenarios + '"""\n'
     nb += cell_md("## Agent (from src/agent/agent.py)") + SEP + agent
+    nb += cell_md("## Remediation helpers (from src/agent/remediation.py)") + SEP + remediation
     nb += glue
     out = ROOT / "notebooks/03_agent_v1.py"
     # %pip lines must be MAGIC lines in Databricks source format

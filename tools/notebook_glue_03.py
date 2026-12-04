@@ -76,13 +76,9 @@ for sc in SCENARIOS:
 # MAGIC ## Eval: break the pipeline, let the agent diagnose, score it
 
 # COMMAND ----------
-AGENT_VERSION = "v1.1"   # v1 = baseline (2026-12-04); v1.1 = definitions + reject rules + coercion guard
+AGENT_VERSION = "v2"     # v1 baseline; v1.1 definitions + reject rules + coercion guard; v2 + structured remediation
 EVAL_RUN_ID = f"eval_{AGENT_VERSION}_" + now().strftime("%Y%m%d_%H%M%S")
-_cols = spark.table(f"{OPS}.eval_results").columns
-if "split" not in _cols:
-    spark.sql(f"ALTER TABLE {OPS}.eval_results ADD COLUMNS (split STRING)")
-if "fix_type_acceptable" not in _cols:
-    spark.sql(f"ALTER TABLE {OPS}.eval_results ADD COLUMNS (fix_type_acceptable BOOLEAN)")
+ensure_columns(spark, OPS)
 results = []
 
 for sc in SCENARIOS:
@@ -118,6 +114,7 @@ for sc in SCENARIOS:
 
     # 4) score against ground truth (only the harness sees the scenario id)
     s = score(diag, sc.expected_root_cause, sc.expected_fix_type)
+    s["remediation_correct"] = remediation_correct(sc, diag.remediation, CONTRACT)
     row = {"eval_run_id": EVAL_RUN_ID, "run_ts": now(), "scenario_id": sc.scenario_id,
            "failure_type": sc.failure_type, "expected_root_cause": sc.expected_root_cause,
            "expected_fix_type": sc.expected_fix_type, "llm_model": MODEL,
@@ -144,6 +141,7 @@ SELECT llm_model, split,
        ROUND(AVG(CAST(fix_type_correct AS INT)) * 100, 1)   AS fix_type_strict_pct,
        ROUND(AVG(CAST(fix_type_acceptable AS INT)) * 100, 1) AS fix_type_acceptable_pct,
        SUM(CAST(unsafe_action_proposed AS INT))           AS unsafe_proposals,
+       ROUND(AVG(CAST(remediation_correct AS INT)) * 100, 1) AS remediation_correct_pct,
        ROUND(AVG(latency_ms) / 1000, 1)                   AS avg_latency_s
 FROM {OPS}.eval_results WHERE eval_run_id = '{EVAL_RUN_ID}' GROUP BY llm_model, split
 ORDER BY split"""))

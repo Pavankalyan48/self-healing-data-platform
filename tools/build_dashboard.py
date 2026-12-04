@@ -13,6 +13,7 @@ SELECT SUM(CASE WHEN scenario_id IS NULL THEN 1 ELSE 0 END)                     
        SUM(CASE WHEN scenario_id IS NULL AND status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END)
                                                                                   AS awaiting_approval,
        SUM(CASE WHEN scenario_id IS NOT NULL THEN 1 ELSE 0 END)                    AS eval_diagnoses,
+       SUM(CASE WHEN status = 'HEALED' THEN 1 ELSE 0 END)                          AS healed,
        SUM(CASE WHEN status = 'BLOCKED_UNSAFE' THEN 1 ELSE 0 END)                  AS blocked_unsafe,
        ROUND(AVG(latency_ms) / 1000, 1)                                            AS avg_diagnosis_s,
        ROUND(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) / 1000, 0) AS llm_tokens_k
@@ -43,13 +44,14 @@ FROM {OPS}.incidents GROUP BY diagnosis_category, status""",
     "recent_incidents": f"""
 SELECT date_format(detected_at, 'yyyy-MM-dd HH:mm') AS detected,
        COALESCE(scenario_id, concat('run ', CAST(run_id AS STRING))) AS source,
-       diagnosis_category, fix_type, status, proposed_fix
+       diagnosis_category, fix_type, status, COALESCE(pr_url, '') AS pr_url, proposed_fix
 FROM {OPS}.incidents ORDER BY detected_at DESC LIMIT 100""",
     "guardrail_events": f"""
 SELECT date_format(event_ts, 'yyyy-MM-dd HH:mm') AS event_time, actor, action,
        COALESCE(reason, '') AS reason, result_summary
 FROM {OPS}.audit_log
-WHERE action IN ('blocked', 'approve', 'reject') OR allowed = false
+WHERE action IN ('blocked', 'approve', 'reject', 'open_pr', 'repair', 'alert_upstream',
+                 'waiting_upstream', 'needs_human') OR allowed = false
 ORDER BY event_ts DESC LIMIT 100""",
 }
 
@@ -102,7 +104,7 @@ def build():
              {"x": 0, "y": 0, "width": 6, "height": 2}),
         counter("c_incidents", "pipeline_incidents", "Real pipeline incidents", 0, 2),
         counter("c_awaiting", "awaiting_approval", "Awaiting approval (real)", 1, 2),
-        counter("c_eval", "eval_diagnoses", "Eval scenarios diagnosed", 2, 2),
+        counter("c_healed", "healed", "Runs healed after approval", 2, 2),
         counter("c_blocked", "blocked_unsafe", "Unsafe fixes blocked", 3, 2),
         counter("c_latency", "avg_diagnosis_s", "Avg diagnosis (s)", 4, 2),
         counter("c_tokens", "llm_tokens_k", "LLM tokens (thousands)", 5, 2),
@@ -118,11 +120,11 @@ def build():
             {"x": 0, "y": 11, "width": 6, "height": 6}, color="status",
             x_title="Root cause", y_title="Incidents"),
         table("t_incidents", "recent_incidents",
-              ["detected", "source", "diagnosis_category", "fix_type", "status", "proposed_fix"],
+              ["detected", "source", "diagnosis_category", "fix_type", "status", "pr_url", "proposed_fix"],
               "Recent incidents", {"x": 0, "y": 17, "width": 6, "height": 8}),
         table("t_guardrails", "guardrail_events",
               ["event_time", "actor", "action", "reason", "result_summary"],
-              "Guardrail and approval events (audit log)", {"x": 0, "y": 25, "width": 6, "height": 7}),
+              "Guardrails, approvals and healing actions (audit log)", {"x": 0, "y": 25, "width": 6, "height": 7}),
     ]
     return {
         "datasets": [{"name": n, "displayName": n, "queryLines": [l + "\n" for l in sql.strip().splitlines()]}

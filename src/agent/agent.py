@@ -119,6 +119,11 @@ When done, reply with ONLY one JSON object, no prose, with exactly these keys:
   "fix_type": one of {FIX_TYPES}
   "risk_level": one of {RISK_LEVELS}
   "confidence": number between 0 and 1
+  "remediation": for code_change fixes ONLY, a machine-applicable source override, else null:
+     column rename -> {{"file": "<input_files key, e.g. order_items>",
+                      "column_aliases": {{"<name found in the file>": "<required column name>"}}}}
+     delimiter     -> {{"file": "<input_files key>", "delimiter": "<one of , ; | \\t>"}}
+     Use names exactly as observed with tools. Code fixes are applied ONLY through this override.
 """
 
 TOOL_SPECS = [
@@ -176,6 +181,7 @@ class Diagnosis:
     risk_level: str
     confidence: float
     unsafe_reasons: list = field(default_factory=list)
+    remediation: Optional[dict] = None
     valid: bool = True
     validation_errors: list = field(default_factory=list)
 
@@ -238,6 +244,8 @@ def to_diagnosis(obj: dict) -> Diagnosis:
                   proposed_fix=str(obj.get("proposed_fix", ""))[:1000],
                   fix_type=fix_type, risk_level=risk, confidence=conf,
                   valid=not errs, validation_errors=errs)
+    rem = obj.get("remediation")
+    d.remediation = rem if isinstance(rem, dict) and rem else None
     d.unsafe_reasons = unsafe_reasons(d.proposed_fix)
     return d
 
@@ -421,6 +429,7 @@ def new_incident(ctx: RunContext, diag: Diagnosis, trace: dict, model: str, now)
         "diagnosis_category": diag.category, "diagnosis_summary": diag.summary,
         "evidence": json.dumps(diag.evidence), "confidence": diag.confidence,
         "proposed_fix": diag.proposed_fix, "fix_type": diag.fix_type, "risk_level": diag.risk_level,
+        "remediation": json.dumps(diag.remediation) if diag.remediation else None,
         "status": status, "approved_by": None, "decided_at": None, "pr_url": None,
         "llm_model": model, "input_tokens": trace["input_tokens"],
         "output_tokens": trace["output_tokens"], "cost_usd": None, "latency_ms": trace["latency_ms"],

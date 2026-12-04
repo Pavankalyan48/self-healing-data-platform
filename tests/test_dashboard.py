@@ -46,7 +46,6 @@ def test_dashboard_sql_runs_on_spark():
         stmt = re.sub(r"\bNOT NULL\b", "", stmt)
         spark.sql(stmt)
     now = dt.datetime(2026, 12, 4, 15, 0)
-    spark.sql("ALTER TABLE ops.eval_results ADD COLUMNS (split STRING, fix_type_acceptable BOOLEAN)")
     spark.sql(f"INSERT INTO ops.incidents (incident_id, detected_at, status, diagnosis_category, "
               f"latency_ms, input_tokens, output_tokens) VALUES ('i1', timestamp'{now}', "
               f"'BLOCKED_UNSAFE', 'access:permission_denied', 5000, 100, 20)")

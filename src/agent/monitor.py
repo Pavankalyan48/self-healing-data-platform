@@ -90,6 +90,7 @@ def main(argv=None):
 
     sys.path.insert(0, a.src_root)
     from agent.agent import ReadOnlyTools, diagnose, new_incident
+    from agent.remediation import ensure_columns
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.runtime import dbutils
     from pyspark.sql import SparkSession
@@ -98,6 +99,7 @@ def main(argv=None):
     etl = importlib.util.module_from_spec(spec); spec.loader.exec_module(etl)
 
     spark = SparkSession.builder.getOrCreate()
+    ensure_columns(spark, a.ops)
     w = WorkspaceClient()
     oai = w.serving_endpoints.get_open_ai_client()
     now = lambda: dt.datetime.now(dt.timezone.utc)

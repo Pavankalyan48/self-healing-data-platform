@@ -53,6 +53,8 @@ resources:
               - ${var.catalog}
               - --schema
               - ${var.schema}
+              - --overrides
+              - ${workspace.file_path}/src/pipeline/source_overrides.json
         # Runs ONLY when the ETL task fails: the agent diagnoses this very run within seconds.
         - task_key: diagnose_on_failure
           depends_on:
@@ -99,6 +101,41 @@ resources:
         - environment_key: serverless_default
           spec:
             environment_version: "4"
+
+    apply_fixes:
+      name: apply_fixes
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: heal
+          environment_key: agent_env
+          spark_python_task:
+            python_file: ./src/agent/apply_fixes.py
+            parameters: [apply, --src-root, "${workspace.file_path}/src"]
+      environments:
+        - environment_key: agent_env
+          spec:
+            environment_version: "4"
+            dependencies: ["openai>=1.40", "databricks-sdk>=0.40", "requests"]
+
+    review_incident:
+      # The human approval step: Run now with different parameters -> incident_id + decision.
+      name: review_incident
+      parameters:
+        - { name: incident_id, default: "" }
+        - { name: decision, default: approve }
+      tasks:
+        - task_key: decide
+          environment_key: agent_env
+          spark_python_task:
+            python_file: ./src/agent/apply_fixes.py
+            parameters: [review, --src-root, "${workspace.file_path}/src",
+                         --incident-id, "{{job.parameters.incident_id}}",
+                         --decision, "{{job.parameters.decision}}"]
+      environments:
+        - environment_key: agent_env
+          spec:
+            environment_version: "4"
+            dependencies: ["databricks-sdk>=0.40"]
 
     agent_monitor:
       name: agent_monitor

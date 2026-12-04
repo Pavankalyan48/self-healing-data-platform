@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "note": "Reviewed per-feed source fixes. Changed only through pull requests (opened by the agent after a human approves, merged by a human).",
+  "overrides": {}
+}

@@ -8,6 +8,7 @@
         "       SUM(CASE WHEN scenario_id IS NULL AND status = 'AWAITING_APPROVAL' THEN 1 ELSE 0 END)\n",
         "                                                                                  AS awaiting_approval,\n",
         "       SUM(CASE WHEN scenario_id IS NOT NULL THEN 1 ELSE 0 END)                    AS eval_diagnoses,\n",
+        "       SUM(CASE WHEN status = 'HEALED' THEN 1 ELSE 0 END)                          AS healed,\n",
         "       SUM(CASE WHEN status = 'BLOCKED_UNSAFE' THEN 1 ELSE 0 END)                  AS blocked_unsafe,\n",
         "       ROUND(AVG(latency_ms) / 1000, 1)                                            AS avg_diagnosis_s,\n",
         "       ROUND(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) / 1000, 0) AS llm_tokens_k\n",
@@ -58,7 +59,7 @@
       "queryLines": [
         "SELECT date_format(detected_at, 'yyyy-MM-dd HH:mm') AS detected,\n",
         "       COALESCE(scenario_id, concat('run ', CAST(run_id AS STRING))) AS source,\n",
-        "       diagnosis_category, fix_type, status, proposed_fix\n",
+        "       diagnosis_category, fix_type, status, COALESCE(pr_url, '') AS pr_url, proposed_fix\n",
         "FROM selfheal.ops.incidents ORDER BY detected_at DESC LIMIT 100\n"
       ]
     },
@@ -69,7 +70,8 @@
         "SELECT date_format(event_ts, 'yyyy-MM-dd HH:mm') AS event_time, actor, action,\n",
         "       COALESCE(reason, '') AS reason, result_summary\n",
         "FROM selfheal.ops.audit_log\n",
-        "WHERE action IN ('blocked', 'approve', 'reject') OR allowed = false\n",
+        "WHERE action IN ('blocked', 'approve', 'reject', 'open_pr', 'repair', 'alert_upstream',\n",
+        "                 'waiting_upstream', 'needs_human') OR allowed = false\n",
         "ORDER BY event_ts DESC LIMIT 100\n"
       ]
     }
@@ -178,7 +180,7 @@
         },
         {
           "widget": {
-            "name": "c_eval",
+            "name": "c_healed",
             "queries": [
               {
                 "name": "main_query",
@@ -187,8 +189,8 @@
                   "disaggregated": true,
                   "fields": [
                     {
-                      "name": "eval_diagnoses",
-                      "expression": "`eval_diagnoses`"
+                      "name": "healed",
+                      "expression": "`healed`"
                     }
                   ]
                 }
@@ -199,13 +201,13 @@
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "eval_diagnoses",
-                  "displayName": "Eval scenarios diagnosed"
+                  "fieldName": "healed",
+                  "displayName": "Runs healed after approval"
                 }
               },
               "frame": {
                 "showTitle": true,
-                "title": "Eval scenarios diagnosed"
+                "title": "Runs healed after approval"
               }
             }
           },
@@ -554,6 +556,10 @@
                       "expression": "`status`"
                     },
                     {
+                      "name": "pr_url",
+                      "expression": "`pr_url`"
+                    },
+                    {
                       "name": "proposed_fix",
                       "expression": "`proposed_fix`"
                     }
@@ -585,6 +591,10 @@
                   {
                     "fieldName": "status",
                     "displayName": "status"
+                  },
+                  {
+                    "fieldName": "pr_url",
+                    "displayName": "pr_url"
                   },
                   {
                     "fieldName": "proposed_fix",
@@ -668,7 +678,7 @@
               },
               "frame": {
                 "showTitle": true,
-                "title": "Guardrail and approval events (audit log)"
+                "title": "Guardrails, approvals and healing actions (audit log)"
               }
             }
           },

@@ -53,6 +53,9 @@ jobs:
       - name: databricks bundle deploy
         if: env.DATABRICKS_HOST != ''
         run: databricks bundle deploy -t dev
+      - name: apply approved fixes (repairs runs whose fix PR was just merged + deployed)
+        if: env.DATABRICKS_HOST != ''
+        run: databricks bundle run apply_fixes -t dev --no-wait
       - name: skipped (no workspace secrets yet)
         if: env.DATABRICKS_HOST == ''
         run: echo "Set DATABRICKS_HOST and DATABRICKS_TOKEN secrets to enable deployment."

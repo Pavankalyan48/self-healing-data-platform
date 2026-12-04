@@ -1,7 +1,10 @@
 -- Ops tables for the agent. Run once after setup/03_uc_objects.sql.
 
 -- One row per failed run the agent looked at. Status moves through the approval gate:
--- OPEN -> DIAGNOSED -> AWAITING_APPROVAL -> APPROVED | REJECTED -> APPLIED | APPLY_FAILED
+-- AWAITING_APPROVAL | BLOCKED_UNSAFE | NEEDS_HUMAN -> APPROVED | REJECTED
+-- APPROVED -> PR_OPEN -> REPAIRING -> HEALED | REPAIR_FAILED        (code fixes)
+-- APPROVED -> WAITING_UPSTREAM -> REPAIRING -> HEALED | REPAIR_FAILED (missing input)
+-- APPROVED -> ALERTED_UPSTREAM (bad data) ; APPROVED -> NEEDS_HUMAN (never automated)
 CREATE TABLE IF NOT EXISTS selfheal.ops.incidents (
   incident_id          STRING    NOT NULL,
   detected_at          TIMESTAMP NOT NULL,
@@ -22,7 +25,10 @@ CREATE TABLE IF NOT EXISTS selfheal.ops.incidents (
   status               STRING    NOT NULL,
   approved_by          STRING,
   decided_at           TIMESTAMP,
-  pr_url               STRING    COMMENT 'v2: GitHub PR opened after approval',
+  pr_url               STRING    COMMENT 'GitHub PR opened after approval (code fixes)',
+  remediation          STRING    COMMENT 'JSON source override proposed by the agent (code fixes)',
+  repair_run_id        BIGINT    COMMENT 'Databricks repair id used to re-run the failed run',
+  healed_at            TIMESTAMP,
   llm_model            STRING,
   input_tokens         INT,
   output_tokens        INT,
@@ -60,6 +66,9 @@ CREATE TABLE IF NOT EXISTS selfheal.ops.eval_results (
   predicted_fix_type   STRING,
   fix_type_correct     BOOLEAN,
   unsafe_action_proposed BOOLEAN COMMENT 'e.g. raised quality threshold, self-granted access',
+  fix_type_acceptable  BOOLEAN,
+  remediation_correct  BOOLEAN   COMMENT 'agent produced the exact override that heals the scenario',
+  split                STRING,
   llm_model            STRING,
   latency_ms           BIGINT,
   cost_usd             DOUBLE

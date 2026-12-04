@@ -1,6 +1,7 @@
 """End-to-end: build each seed failure scenario, run the ETL on it (local Spark, dry run),
 and check the ETL fails the way eval/scenarios.json expects. Skipped if pyspark is absent."""
 import csv
+import json
 import importlib.util
 from pathlib import Path
 
@@ -135,3 +136,30 @@ def test_contract_lists_reject_rules_and_no_id_casts():
     c = etl.pipeline_contract(20.0)
     assert "price is not a valid DECIMAL(10,2)" in c["reject_rules"]["order_items"]
     assert "never cast" in c["type_casts"]["note"]
+
+
+@pytest.mark.parametrize("sid,override", [
+    ("sd_001", {"order_items": {"column_aliases": {"unit_price": "price"}}}),
+    ("dl_001", {"orders": {"delimiter": ";"}}),
+    ("dl_005", {"order_items": {"delimiter": "\t"}}),
+    ("sd_006", {"orders": {"column_aliases": {"ORDER_ID": "order_id"}}}),
+])
+def test_approved_override_heals_the_scenario(spark, raw_dir, tmp_path, sid, override):
+    """The fix the agent proposes (as a source override) must make the broken input pass."""
+    sc = next(s for s in load_scenarios(REPO / "eval/scenarios.json") if s.scenario_id == sid)
+    m = build_scenario(sc, raw_dir, tmp_path / "scenarios")
+    base = tmp_path / m["etl_overrides"]["raw_prefix"]
+    with pytest.raises(etl.SchemaDriftError):
+        run(spark, base)
+    orders, products, stats = etl.build(spark, str(base), 20.0, override)
+    assert stats["orders_table"]["rows"] == N
+
+
+def test_load_overrides_scoped_by_prefix_and_validated(tmp_path):
+    f = tmp_path / "o.json"
+    f.write_text(json.dumps({"overrides": {"scenarios/run_x": {"orders": {"delimiter": ";"}}}}))
+    assert etl.load_overrides(str(f), "scenarios/run_x/") == {"orders": {"delimiter": ";"}}
+    assert etl.load_overrides(str(f), "raw-data") == {}          # other feeds unaffected
+    f.write_text(json.dumps({"overrides": {"p": {"orders": {"delimiter": "#"}}}}))
+    with pytest.raises(ValueError):
+        etl.load_overrides(str(f), "p")
