@@ -4,12 +4,13 @@
 
 ## Layout
 ```
-databricks.yml                 # bundle: etl_ecommerce + inject_failure jobs (serverless)
+databricks.yml                 # bundle: etl_ecommerce, inject_failure, agent_monitor jobs (serverless)
 setup/                         # one-time Azure + Unity Catalog setup (review before running)
 sql/ops_tables.sql             # incidents, audit_log (append-only), eval_results
 src/pipeline/                  # 01_etl_pipeline.py goes here
 src/failure_injection/         # injector: corrupted COPIES of raw data, never edits raw-data/
 src/agent/agent.py             # read-only tools, diagnosis loop, policy guard, approval gate, scoring
+src/agent/monitor.py           # job: finds FAILED pipeline runs via the Jobs API and diagnoses them
 notebooks/03_agent_v1.py       # generated from src/ by tools/build_notebooks.py; import + Run all
 eval/scenarios.json            # failure scenarios + ground truth (6 seed -> 40+ in v2)
 tests/                         # pytest (runs locally / in CI, no Spark needed)
@@ -68,3 +69,11 @@ Source: `selfheal.ops.incidents` / `eval_results`. Six scenarios is a smoke test
 ### Approval gate: verified live (2026-11-29)
 - Approving `sd_001` (AWAITING_APPROVAL) as a named human set it to **APPROVED** and wrote an audit row (`human:<email> | approve | status -> APPROVED`).
 - Approving `pd_001` (BLOCKED_UNSAFE) raised **`ApprovalError: unsafe proposals cannot be approved`** and changed nothing.
+
+### End-to-end on real job runs: verified (2026-12-04)
+CI/CD: every push to `main` runs pytest (54 tests incl. local Spark) → `databricks bundle validate` → `databricks bundle deploy -t dev`.
+
+1. `etl_ecommerce` clean run: **Succeeded in 49 s**.
+2. `etl_ecommerce` rerun with `raw_prefix=scenarios/run_d6b83db9ed` (schema-drift input): **Failed** with `SchemaDriftError ... missing required columns ['price']`.
+3. `agent_monitor` found the failed run in the job history, diagnosed it, and opened an incident:
+   `schema_drift` / `code_change:column_mapping` / **AWAITING_APPROVAL**, with the proposed fix "map `unit_price` to `price` before validation". It skipped the successful run.
