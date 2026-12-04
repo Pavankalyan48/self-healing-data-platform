@@ -111,11 +111,15 @@ def main(argv=None):
         missing = [n for n in etl.FILES.values() if n not in names]
         return not missing, missing
 
-    def repair(run_id, task_key):
+    def repair(run_id, task_key, job_parameters):
         run = w.jobs.get_run(run_id)
         repairs = [h.id for h in (run.repair_history or []) if h.type and h.type.value == "REPAIR"]
+        # Re-run with the ORIGINAL inputs. Without this, Databricks falls back to the job's
+        # default parameters and a "successful" repair would not have tested the fix at all.
         waiter = w.jobs.repair_run(run_id=run_id, rerun_tasks=[task_key],
-                                   latest_repair_id=repairs[-1] if repairs else None)
+                                   latest_repair_id=repairs[-1] if repairs else None,
+                                   job_parameters={k: str(v) for k, v in job_parameters.items()
+                                                   if v is not None})
         repair_id = getattr(waiter.response, "repair_id", None)
         try:
             done = waiter.result(timeout=dt.timedelta(minutes=a.repair_timeout_min))
@@ -123,7 +127,13 @@ def main(argv=None):
             return repair_id, False, f"{type(e).__name__}: {str(e)[:200]}"
         attempts = [t for t in done.tasks if t.task_key == task_key]
         state = run_result(attempts[-1].as_dict()) if attempts else None
-        return repair_id, state == "SUCCESS", f"task {task_key} -> {state}"
+        used = {jp.name: jp.value if jp.value is not None else jp.default
+                for jp in (done.job_parameters or [])}
+        drift = {k: (v, used.get(k)) for k, v in job_parameters.items()
+                 if v is not None and str(used.get(k)) != str(v)}
+        if drift:
+            return repair_id, False, f"repair ran with different inputs {drift}; not counted as healed"
+        return repair_id, state == "SUCCESS", f"task {task_key} -> {state} on {job_parameters}"
 
     healer = Healer(contract, run_params, inputs_present, repair, update, audit, now,
                     github=gh, deployed_overrides=deployed)

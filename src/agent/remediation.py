@@ -207,7 +207,8 @@ class Healer:
 
     run_params(run_id) -> {"container":..., "raw_prefix":...}
     inputs_present(container, raw_prefix) -> (bool, [missing file names])
-    repair(run_id, task_key) -> (repair_id, ok: bool, message)
+    repair(run_id, task_key, job_parameters) -> (repair_id, ok: bool, message)
+        must re-run with the ORIGINAL run's inputs and report ok=False if it could not
     update(incident_id, **fields)          audit(incident_id, action, **fields)
     github: GitHub | None                  deployed_overrides: dict (what CI deployed)
     """
@@ -224,6 +225,7 @@ class Healer:
         container = params.get("container", "ecommerce-lake")
         prefix = raw_prefix_of(params)
         status = inc["status"]
+        self._params = params
         if status == "APPROVED":
             return self._approved(inc, container, prefix)
         if status == "PR_OPEN":
@@ -293,7 +295,8 @@ class Healer:
         iid = inc["incident_id"]
         self.update(iid, status="REPAIRING")
         self.audit(iid, "repair_started", result_summary=f"repairing run {inc['run_id']}")
-        repair_id, ok, msg = self.repair_fn(inc["run_id"], inc.get("task_key") or "etl")
+        repair_id, ok, msg = self.repair_fn(inc["run_id"], inc.get("task_key") or "etl",
+                                            dict(self._params))
         status = "HEALED" if ok else "REPAIR_FAILED"
         self.update(iid, status=status, repair_run_id=repair_id,
                     healed_at=self.now() if ok else None)

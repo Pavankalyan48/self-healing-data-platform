@@ -103,8 +103,9 @@ class FakeGitHub:
 def make_healer(github=None, present=True, repair_ok=True, deployed=None):
     log = {"updates": [], "audit": [], "repairs": []}
 
-    def repair(run_id, task_key):
+    def repair(run_id, task_key, params):
         log["repairs"].append((run_id, task_key))
+        log.setdefault("repair_params", []).append(params)
         return 99, repair_ok, "task etl -> " + ("SUCCESS" if repair_ok else "FAILED")
 
     h = Healer(CONTRACT,
@@ -180,3 +181,9 @@ def test_github_client_call_sequence():
 def test_github_errors_raise():
     with pytest.raises(RuntimeError):
         GitHub("o/r", "t", http=lambda m, u, b=None: (403, {"message": "nope"})).read_file("x")
+
+
+def test_repair_reuses_the_original_run_inputs():
+    h, log = make_healer(present=True)
+    h.process(inc(fix_type="ops:rerun_after_upstream_delivery", remediation=None))
+    assert log["repair_params"] == [{"container": "ecommerce-lake", "raw_prefix": "scenarios/run_abc"}]
