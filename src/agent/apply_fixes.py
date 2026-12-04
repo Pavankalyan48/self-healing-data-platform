@@ -112,8 +112,9 @@ def main(argv=None):
         return not missing, missing
 
     def repair(run_id, task_key, job_parameters):
-        run = w.jobs.get_run(run_id)
-        repairs = [h.id for h in (run.repair_history or []) if h.type and h.type.value == "REPAIR"]
+        run = w.jobs.get_run(run_id, include_history=True)   # repair_history only with this flag
+        repairs = [h.id for h in (run.repair_history or [])
+                   if h.id is not None and not (h.type and h.type.value == "ORIGINAL")]
         # Re-run with the ORIGINAL inputs. Without this, Databricks falls back to the job's
         # default parameters and a "successful" repair would not have tested the fix at all.
         waiter = w.jobs.repair_run(run_id=run_id, rerun_tasks=[task_key],
@@ -138,7 +139,7 @@ def main(argv=None):
     healer = Healer(contract, run_params, inputs_present, repair, update, audit, now,
                     github=gh, deployed_overrides=deployed)
     rows = spark.sql(f"SELECT * FROM {inc_t} WHERE scenario_id IS NULL "
-                     f"AND status IN ('APPROVED', 'PR_OPEN', 'WAITING_UPSTREAM')").collect()
+                     f"AND status IN ('APPROVED', 'PR_OPEN', 'WAITING_UPSTREAM', 'REPAIRING')").collect()
     print(f"{len(rows)} incident(s) to move forward")
     for r in rows:
         inc = r.asDict()

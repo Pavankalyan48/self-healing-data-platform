@@ -107,6 +107,7 @@ resources:
       max_concurrent_runs: 1
       tasks:
         - task_key: heal
+          max_retries: 0          # a retry would hide the first attempt's error
           environment_key: agent_env
           spark_python_task:
             python_file: ./src/agent/apply_fixes.py

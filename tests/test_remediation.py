@@ -187,3 +187,21 @@ def test_repair_reuses_the_original_run_inputs():
     h, log = make_healer(present=True)
     h.process(inc(fix_type="ops:rerun_after_upstream_delivery", remediation=None))
     assert log["repair_params"] == [{"container": "ecommerce-lake", "raw_prefix": "scenarios/run_abc"}]
+
+
+def test_repair_exception_becomes_repair_failed_not_stuck():
+    h, log = make_healer(present=True)
+    def boom(run_id, task_key, params):
+        raise RuntimeError("The latest repair ID needs to be provided")
+    h.repair_fn = boom
+    assert h.process(inc(fix_type="ops:rerun_after_upstream_delivery", remediation=None)) == "REPAIR_FAILED"
+    assert log["updates"][-1]["status"] == "REPAIR_FAILED"
+
+
+def test_stale_repairing_incident_resumes():
+    gh = FakeGitHub(merged=True)
+    rem = {"file": "order_items", "column_aliases": {"unit_price": "price"}}
+    deployed = {"overrides": {"scenarios/run_abc": {"order_items": {"column_aliases": {"unit_price": "price"}}}}}
+    h, log = make_healer(github=gh, deployed=deployed)
+    stuck = inc(status="REPAIRING", pr_url="https://github.com/o/r/pull/7", remediation=json.dumps(rem))
+    assert h.process(stuck) == "HEALED" and log["repairs"] == [(42, "etl")]

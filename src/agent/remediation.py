@@ -232,6 +232,12 @@ class Healer:
             return self._pr_open(inc, prefix)
         if status == "WAITING_UPSTREAM":
             return self._try_rerun(inc, container, prefix)
+        if status == "REPAIRING":
+            # apply_fixes runs one at a time and waits for its repairs, so a REPAIRING incident
+            # seen at the start of a pass was left by a crashed pass: re-check and resume.
+            if inc.get("fix_type", "").startswith("code_change"):
+                return self._pr_open(inc, prefix)
+            return self._try_rerun(inc, container, prefix)
         return status
 
     # -- states
@@ -295,8 +301,11 @@ class Healer:
         iid = inc["incident_id"]
         self.update(iid, status="REPAIRING")
         self.audit(iid, "repair_started", result_summary=f"repairing run {inc['run_id']}")
-        repair_id, ok, msg = self.repair_fn(inc["run_id"], inc.get("task_key") or "etl",
-                                            dict(self._params))
+        try:
+            repair_id, ok, msg = self.repair_fn(inc["run_id"], inc.get("task_key") or "etl",
+                                                dict(self._params))
+        except Exception as e:                      # never leave an incident stuck in REPAIRING
+            repair_id, ok, msg = None, False, f"repair call failed: {type(e).__name__}: {str(e)[:200]}"
         status = "HEALED" if ok else "REPAIR_FAILED"
         self.update(iid, status=status, repair_run_id=repair_id,
                     healed_at=self.now() if ok else None)
