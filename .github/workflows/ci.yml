@@ -36,3 +36,23 @@ jobs:
       - name: skipped (no workspace secrets yet)
         if: env.DATABRICKS_HOST == ''
         run: echo "Set DATABRICKS_HOST and DATABRICKS_TOKEN secrets to enable bundle validation."
+
+  deploy-dev:
+    # Deploys the bundle (jobs + code) to the Databricks workspace on every push to main,
+    # after tests and bundle validation pass. Skipped until the secrets exist.
+    needs: [test, bundle-validate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+        if: env.DATABRICKS_HOST != ''
+      - name: databricks bundle deploy
+        if: env.DATABRICKS_HOST != ''
+        run: databricks bundle deploy -t dev
+      - name: skipped (no workspace secrets yet)
+        if: env.DATABRICKS_HOST == ''
+        run: echo "Set DATABRICKS_HOST and DATABRICKS_TOKEN secrets to enable deployment."

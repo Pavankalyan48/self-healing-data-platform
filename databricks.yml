@@ -16,7 +16,7 @@ targets:
     mode: development
     default: true
     workspace:
-      host: https://adb-XXXXXXXXXXXXXXXX.XX.azuredatabricks.net   # <- your workspace URL
+      host: https://adb-7405619088713038.18.azuredatabricks.net
   # prod target comes in v2 (service principal run_as, no dev prefixing)
 
 resources:
