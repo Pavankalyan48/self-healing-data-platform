@@ -1,6 +1,6 @@
 # Self-Healing Data Platform Agent (Azure Databricks + ADLS Gen2)
 
-> Work in progress. v1 = core agent + small eval. Results are added here only once they are measured from `selfheal.ops.eval_results`.
+> When a Databricks pipeline fails, an AI agent diagnoses the root cause with read-only tools, proposes a fix, blocks unsafe fixes, and waits for a human to approve. Every number below comes from `selfheal.ops.eval_results` and was measured, not estimated. Status: v1 complete, v2 in progress.
 
 ![Ops & Eval dashboard: incidents, blocked unsafe fixes, accuracy v1 vs v1.1](docs/img/dashboard_overview.png)
 
