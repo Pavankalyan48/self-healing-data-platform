@@ -11,9 +11,7 @@ LOC="westus2"
 WS="dbw-selfheal"
 AC="ac-selfheal"                 # Access Connector (managed identity for Unity Catalog)
 SA="selfhealdp1"
-# "trial" = Premium features with free DBUs for 14 days. If serverless options don't
-# appear in the workspace, switch to "premium" (az databricks workspace update --sku premium).
-SKU="trial"
+SKU="premium"   # "trial" is rejected for Azure for Students (TrialSkuNotSupportedForSubscriptionType)
 
 az extension add --name databricks --upgrade -y
 
