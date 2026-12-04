@@ -1,4 +1,3 @@
-# Databricks notebook source
 """01 · Olist e-commerce ETL  (raw CSV in ADLS  ->  Unity Catalog Delta tables)
 
 Reads 4 Olist CSVs from  abfss://<container>@<account>.dfs.core.windows.net/<raw-prefix>/
