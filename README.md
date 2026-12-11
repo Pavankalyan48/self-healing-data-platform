@@ -22,44 +22,7 @@ Built on **Azure Databricks** (serverless, Unity Catalog, Asset Bundles, AI/BI) 
 
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph ADLS["ADLS Gen2"]
-    RAW["raw-data/<br/>Olist CSVs"]
-    SCN["scenarios/run_*<br/>injected failures"]
-  end
-  subgraph DBX["Azure Databricks: serverless + Unity Catalog"]
-    ETL["etl_ecommerce job<br/>PySpark + quality gate"]
-    AG["diagnose_on_failure<br/>agent task"]
-    TOOLS["read-only tools<br/>list files · read header<br/>profile column · contract · schema"]
-    LLM["Foundation Model API<br/>gpt-oss-120b"]
-    GUARD{"policy<br/>guard"}
-    INC[("ops.incidents")]
-    AUD[("ops.audit_log<br/>append-only")]
-    HUM["named human<br/>approve / reject"]
-    EV["eval harness<br/>40 scenarios"]
-    RES[("ops.eval_results")]
-    DASH["AI/BI dashboard"]
-  end
-  GH["GitHub Actions<br/>pytest → validate → deploy"]
-
-  RAW --> ETL
-  SCN --> ETL
-  ETL -- "fails" --> AG
-  AG --> TOOLS
-  AG <--> LLM
-  AG --> GUARD
-  GUARD -- "safe" --> INC
-  GUARD -- "unsafe: BLOCKED" --> INC
-  INC --> HUM
-  AG --> AUD
-  HUM --> AUD
-  EV --> RES
-  INC --> DASH
-  RES --> DASH
-  AUD --> DASH
-  GH -- "Asset Bundle" --> DBX
-```
+![How the self-healing loop works](docs/img/architecture.png)
 
 1. **Pipeline** (`src/pipeline/01_etl_pipeline.py`): reads 4 Olist e-commerce CSVs from ADLS, applies reject rules, and fails through a quality gate if more than 20% of any file's rows are rejected. Errors list the rules that fired, with counts. Writes `orders_table` and `products_table` only after every check passes.
 2. **Agent** (`src/agent/agent.py`): gets the error and the run's input folder. It investigates with read-only tools under a budget of 8 calls, then returns structured JSON: root cause, evidence, fix, fix type, risk, and confidence.
