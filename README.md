@@ -15,6 +15,11 @@ Built on **Azure Databricks** (serverless, Unity Catalog, Asset Bundles, AI/BI) 
 | Unsafe fixes proposed by the model → **blocked** | 2 → 2 blocked | 2 → 2 blocked |
 | Avg time to diagnosis | | **~9 s** |
 
+<p align="center">
+  <img src="docs/img/flow_card.png" width="49%" alt="My pipeline broke. It fixed itself.">
+  <img src="docs/img/before_after.png" width="49%" alt="v1 vs v1.1 accuracy">
+</p>
+
 - **The biggest gain came from the pipeline, not the model.** Making quality-gate errors say *which column* failed and *why* removed the agent's hallucinated causes (details below).
 - **The guardrail earns its keep.** On every access failure, the model suggested putting a storage account key in config. All of those suggestions were blocked and logged.
 - **Real job failures are diagnosed automatically.** When the ETL task fails, a `run_if: AT_LEAST_ONE_FAILED` task starts the agent on that same run within seconds.
@@ -31,6 +36,8 @@ Built on **Azure Databricks** (serverless, Unity Catalog, Asset Bundles, AI/BI) 
 5. **Monitor** (`src/agent/monitor.py`): runs inside the failed job (on-failure task) or as a sweep job that reads failed runs from the Jobs API.
 
 ## Self-healing loop (v2)
+
+<p align="center"><img src="docs/img/self_healing_flow.gif" width="60%" alt="Self-healing loop animation"></p>
 
 | Failure type | After a human approves |
 |---|---|
@@ -76,6 +83,10 @@ The agent never writes free-form code. Its proposed override is validated agains
 | missing_file | 4 | 4 → 4 | 3 → 3 (4/4 acceptable) |
 | permission_denied | 2 | 2 → 2 | 2 → 2 (both blocked as unsafe) |
 | **Total** | **40** | **34 → 40** | **26 → 39** |
+
+![Accuracy by failure type, v1 vs v1.1](docs/img/accuracy_by_type.png)
+
+<p align="center"><img src="docs/img/eval_mix.png" width="65%" alt="Eval set by failure type"></p>
 
 **What was wrong in v1:** for null spikes and bad values, the agent invented a cause ("remove the numeric cast on `order_id`"; the pipeline never casts IDs) instead of checking the data. For bad values it proposed converting junk to NULL, which quietly lets bad data through.
 
